@@ -46,6 +46,7 @@ for d in Commons Ui services; do ln -s "$shell/$d" "$ROOT/$d"; done
 mkdir "$ROOT/svc"
 cp -rL "$HERE/quadrille.lock/Q" "$ROOT/svc/Q" 2>/dev/null
 cp "$HERE/quadrille.lock/LockView.qml" "$ROOT/svc/"
+cp "$HERE/quadrille.lock/FingerprintModel.js" "$ROOT/svc/"
 python3 - "$HERE/quadrille.lock/Service.qml" "$ROOT/svc/Service.qml" "$PAM" <<'PY'
 import sys
 src, dst, pam = sys.argv[1:4]

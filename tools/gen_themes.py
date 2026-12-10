@@ -8,12 +8,14 @@ palette under `themes/`, holding what Omarchy needs to switch to it:
     colors.toml    the 16-colour terminal palette and the surface roles
     shell.toml     the shell's surfaces, flat and in whole virtual pixels
     hyprland.lua   window borders and gaps in whole virtual pixels, no motion
-    icons.theme    the GNOME icon theme to pair with it
     backgrounds/   a dithered graticule, drawn pixel for pixel
     preview.png    what the theme switcher shows
 
 Everything else (btop, neovim, chromium, kitty, ...) Omarchy fills from its
-own templates and the colours above.
+own templates and the colours above. Omarchy 4.6 reads no icons.theme (every
+theme gets the Adwaita icons and its own app icons drawn from colors.toml), and
+the boot splash and login screen take their colours from colors.toml as well,
+`splash_*` keys left out.
 
     tools/gen_themes.py [--quadrille PATH] [--unit N]
 
@@ -89,7 +91,6 @@ BLACK = (0, 0, 0)
 # the roles, so a tube stays a tube; it is not a rainbow bolted on.
 SPECS = {
     "terminal": dict(
-        icons="Yaru-wartybrown",
         selection=lambda r: r["edge"],
         bright=lambda r: mix(r["ink"], WHITE, 0.4),
         blue=lambda r: mix(r["highlight"], r["muted"], 0.5),
@@ -97,7 +98,6 @@ SPECS = {
         magenta=lambda r: mix(r["alarm"], r["ink"], 0.55),
     ),
     "paper": dict(
-        icons="Yaru-wartybrown",
         selection=lambda r: r["hover"],
         bright=lambda r: mix(r["ink"], BLACK, 0.45),
         blue=lambda r: mix(r["muted"], r["live"], 0.4),
@@ -105,7 +105,6 @@ SPECS = {
         magenta=lambda r: mix(r["alarm"], r["ink"], 0.45),
     ),
     "phosphor": dict(
-        icons="Yaru-sage",
         selection=lambda r: r["highlight"],
         bright=lambda r: r["accent"],
         blue=lambda r: r["muted"],
@@ -113,7 +112,6 @@ SPECS = {
         magenta=lambda r: mix(r["alarm"], r["ink"], 0.5),
     ),
     "amber": dict(
-        icons="Yaru-wartybrown",
         selection=lambda r: r["highlight"],
         bright=lambda r: r["accent"],
         blue=lambda r: r["muted"],
@@ -121,7 +119,6 @@ SPECS = {
         magenta=lambda r: mix(r["alarm"], r["ink"], 0.5),
     ),
     "lcd": dict(
-        icons="Yaru-sage",
         selection=lambda r: r["highlight"],
         bright=lambda r: r["ink"],
         blue=lambda r: r["muted"],
@@ -436,7 +433,6 @@ def write_theme(out_dir: Path, name, r, unit, size):
     (out_dir / "colors.toml").write_text(colors_toml(name, r))
     (out_dir / "shell.toml").write_text(shell_toml(r, unit))
     (out_dir / "hyprland.lua").write_text(hyprland_lua(r, unit))
-    (out_dir / "icons.theme").write_text(SPECS[name]["icons"])
 
     w, h = size[0] // unit, size[1] // unit
     rows = graticule(r, w, h)

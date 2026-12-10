@@ -67,9 +67,9 @@ impl Session {
         match self {
             Session::Lock => &["omarchy-system-lock"],
             Session::Suspend => &["systemctl", "suspend"],
-            Session::Logout => &["omarchy-system-logout"],
-            Session::Reboot => &["omarchy-system-reboot"],
-            Session::Shutdown => &["omarchy-system-shutdown"],
+            Session::Logout => &["omarchy-system", "logout"],
+            Session::Reboot => &["omarchy-system", "reboot"],
+            Session::Shutdown => &["omarchy-system", "shutdown"],
         }
     }
 }
@@ -602,9 +602,9 @@ mod tests {
             [
                 "omarchy-system-lock",
                 "systemctl suspend",
-                "omarchy-system-logout",
-                "omarchy-system-reboot",
-                "omarchy-system-shutdown",
+                "omarchy-system logout",
+                "omarchy-system reboot",
+                "omarchy-system shutdown",
             ]
         );
     }

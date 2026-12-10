@@ -4,6 +4,7 @@ import Quickshell.Wayland
 import QtQuick
 import qs.Commons
 import qs.Commons as Commons
+import qs.Ui
 import "EmojiSearch.js" as EmojiSearch
 import "Q/Glyphs.js" as Glyphs
 import "Q"
@@ -32,6 +33,7 @@ Item {
   property int selectedIndex: 0
   property bool cursorActive: false
   property var emojis: []
+  property bool emojisLoaded: false
   property var filteredEmojis: []
 
   readonly property var g: Px.forWindow(panel)
@@ -69,10 +71,12 @@ Item {
 
   function loadEmojis(raw) {
     root.emojis = EmojiSearch.parseEmojis(raw)
+    root.emojisLoaded = true
     if (root.opened) root.rebuildDisplay()
   }
 
   function rebuildDisplay() {
+    pointerGate.reset()
     var out = EmojiSearch.filterEmojis(root.emojis, root.filterText, 1000)
     root.filteredEmojis = out
 
@@ -102,6 +106,7 @@ Item {
 
   function select(delta) {
     if (displayModel.count === 0) return
+    pointerGate.reset()
     if (!cursorActive) {
       cursorActive = true
       selectedIndex = delta < 0 ? displayModel.count - 1 : 0
@@ -113,6 +118,7 @@ Item {
 
   function selectRow(delta) {
     if (displayModel.count === 0) return
+    pointerGate.reset()
     if (!cursorActive) {
       cursorActive = true
       selectedIndex = delta < 0 ? displayModel.count - 1 : 0
@@ -127,6 +133,7 @@ Item {
 
   function selectPage(delta) {
     if (displayModel.count === 0) return
+    pointerGate.reset()
     cursorActive = true
     var newIndex = selectedIndex + delta * columns * visibleRows
     if (newIndex < 0) newIndex = 0
@@ -163,6 +170,12 @@ Item {
   }
 
   ListModel { id: displayModel }
+
+  // Scrolling moves cells under a pointer that has not moved; only a real move selects.
+  PointerMoveGate {
+    id: pointerGate
+    referenceItem: card
+  }
 
   FileView {
     path: root.omarchyPath + "/shell/plugins/emojis/emojis.json"
@@ -309,10 +322,15 @@ Item {
             }
 
             MouseArea {
+              id: cellMouse
               anchors.fill: parent
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onEntered: { root.cursorActive = true; root.selectedIndex = cell.index }
+              onPositionChanged: function(mouse) {
+                if (!pointerGate.moved(cellMouse, mouse)) return
+                root.cursorActive = true
+                root.selectedIndex = cell.index
+              }
               onClicked: {
                 root.cursorActive = true
                 root.selectedIndex = cell.index
@@ -327,6 +345,7 @@ Item {
             onWheel: function(event) {
               var notches = Math.sign(event.angleDelta.y)
               if (notches === 0) return
+              pointerGate.reset()
               var maxTop = Math.max(0, Math.ceil(displayModel.count / root.columns) - root.visibleRows)
               var top = Math.round(resultGrid.contentY / resultGrid.cellHeight) - notches * 3
               resultGrid.contentY = Math.max(0, Math.min(maxTop, top)) * resultGrid.cellHeight
@@ -336,7 +355,7 @@ Item {
 
         // nothing found
         Row {
-          visible: displayModel.count === 0
+          visible: root.emojisLoaded && displayModel.count === 0
           x: root.g.px(2)
           y: root.g.px(2)
           spacing: root.g.px(3)

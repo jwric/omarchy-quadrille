@@ -11,7 +11,9 @@ import "Glyphs.js" as Glyphs
 // The editing is a real TextInput, kept out of sight; this draws what it holds.
 // The stock TextField's contract, as far as the panels use it: `text`,
 // `placeholderText`, `password`, `forceActiveFocus()`, `accepted()`,
-// `editingFinished()`, and the keys as the `keyPressed(event)` signal.
+// `editingFinished()`, and the keys as the `keyPressed(event)` signal. `revealed`
+// shows a password in the clear; `trailingPadding` keeps that much room (logical
+// px) free at the right end, for something the panel draws over the field.
 Item {
   id: root
 
@@ -20,6 +22,8 @@ Item {
   property alias text: input.text
   property string placeholderText: ""
   property bool password: false
+  property bool revealed: false
+  property real trailingPadding: 0
   property bool hasCursor: false
   property alias validator: input.validator
   property alias maximumLength: input.maximumLength
@@ -38,9 +42,9 @@ Item {
 
   readonly property bool hot: hovered || hasCursor
   readonly property real pad: g.px(3)
-  readonly property int columns: Math.max(1, g.columns(width - 2 * pad - g.hair * 2) - 1)
+  readonly property int columns: Math.max(1, g.columns(width - 2 * pad - g.hair * 2 - trailingPadding) - 1)
   // The shown stretch: it ends at the cursor when the text is longer than the box.
-  readonly property string shownText: password ? Array(input.text.length + 1).join("*") : input.text
+  readonly property string shownText: password && !revealed ? Array(input.text.length + 1).join("*") : input.text
   readonly property int cursorAt: input.cursorPosition
   readonly property int start: Math.max(0, cursorAt - columns + 1)
   readonly property string window: shownText.substr(start, columns)
@@ -92,7 +96,7 @@ Item {
     id: input
     opacity: 0
     width: 1; height: 1
-    echoMode: root.password ? TextInput.Password : TextInput.Normal
+    echoMode: root.password && !root.revealed ? TextInput.Password : TextInput.Normal
     onAccepted: root.accepted()
     onEditingFinished: root.editingFinished()
     Keys.onPressed: function(event) { root.keyPressed(event) }

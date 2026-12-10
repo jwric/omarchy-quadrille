@@ -664,15 +664,15 @@ section_power() {
   shot QA power_asking
   check "POWER OFF asks first" "ctl find 'POWER OFF?' >/dev/null || ctl find 'POWER OFF ?' >/dev/null || ctl find 'YES' >/dev/null"
   check "the question is crisp" "crisp power_asking \$(box_of QA quadrille-power) $(pixscale QA)"
-  check "and nothing was sent" "! called 'omarchy-system-shutdown'"
+  check "and nothing was sent" "! called 'omarchy-system shutdown'"
   press Return
-  check "Enter is NO, because the keyboard starts on NO" "! ctl find 'YES' >/dev/null && ! called 'omarchy-system-shutdown'"
+  check "Enter is NO, because the keyboard starts on NO" "! ctl find 'YES' >/dev/null && ! called 'omarchy-system shutdown'"
   press End Return Escape
-  check "Escape backs out of the question, and the panel stays" "ctl list | grep -q 'power .*visible' && ! ctl find 'YES' >/dev/null && ! called 'omarchy-system-shutdown'"
+  check "Escape backs out of the question, and the panel stays" "ctl list | grep -q 'power .*visible' && ! ctl find 'YES' >/dev/null && ! called 'omarchy-system shutdown'"
   press Home Down Down Down Down Down Down Return Left
-  check "Left moves to YES, nothing sent before Enter" "ctl find 'YES' >/dev/null && ! called 'omarchy-system-reboot'"
+  check "Left moves to YES, nothing sent before Enter" "ctl find 'YES' >/dev/null && ! called 'omarchy-system reboot'"
   press Return
-  check "YES sends the command Omarchy's menu sends" "called 'omarchy-system-reboot'"
+  check "YES sends the command Omarchy's menu sends" "called 'omarchy-system reboot'"
   sleep 1.5
   check "and the panel is gone" "ctl list | grep -q 'power .*hidden'"
   show power QA
@@ -680,7 +680,7 @@ section_power() {
   click_text QA quadrille-power "REBOOT"
   check "a click on an action asks too" "ctl find 'YES' >/dev/null"
   click_text QA quadrille-power "NO"
-  check "a click on NO backs out" "! ctl find 'YES' >/dev/null && [ \"\$(times omarchy-system-reboot)\" = 1 ]"
+  check "a click on NO backs out" "! ctl find 'YES' >/dev/null && [ \"\$(times 'omarchy-system reboot')\" = 1 ]"
   check "quit answers" "ctl quit | grep -q bye"
 }
 
@@ -688,7 +688,7 @@ section_power() {
 section_power_actions() {
   start_panels_host
   # lock 3, suspend 4, log out 5, power off 7
-  for action in "omarchy-system-lock:3" "systemctl suspend:4" "omarchy-system-logout:5" "omarchy-system-shutdown:7"; do
+  for action in "omarchy-system-lock:3" "systemctl suspend:4" "omarchy-system logout:5" "omarchy-system shutdown:7"; do
     command=${action%:*}; position=${action##*:}
     show power QA
     keys_ready power
@@ -700,7 +700,7 @@ section_power_actions() {
     check "$command: y sends it" "called '$command'"
     sleep 1.5
   done
-  check "every session action went out exactly once" "[ \"\$(times omarchy-system-lock)\" = 1 ] && [ \"\$(times 'systemctl suspend')\" = 1 ] && [ \"\$(times omarchy-system-logout)\" = 1 ] && [ \"\$(times omarchy-system-shutdown)\" = 1 ]"
+  check "every session action went out exactly once" "[ \"\$(times omarchy-system-lock)\" = 1 ] && [ \"\$(times 'systemctl suspend')\" = 1 ] && [ \"\$(times 'omarchy-system logout')\" = 1 ] && [ \"\$(times 'omarchy-system shutdown')\" = 1 ]"
   check "quit answers" "ctl quit | grep -q bye"
 }
 

@@ -31,12 +31,25 @@ Item {
   property string doneFile: ""
   property string filterText: ""
   property var doneFilesToRelease: []
+  // Themes and backgrounds open from rows the shell already holds, so the picker
+  // shows without waiting on a directory scan; each open refreshes them behind it.
+  property string themeRows: ""
+  property bool themeMode: false
+  property bool themeOpenPending: false
+  property string backgroundRows: ""
+  property bool backgroundMode: false
+  property bool backgroundOpenPending: false
+  property int backgroundRowsGeneration: 0
+  property string currentBackgroundPath: ""
+  property string initialBackgroundSelection: ""
   // Bound to the central [image-picker] section in shell.toml via Color.qml.
   // `dimColor` tints unselected slices and text outlines on top of the scrim;
   // it intentionally tracks the foundational background, not a surface role.
   property color dimColor: Commons.Color.background
   property color foreground: Commons.Color.imagePicker.text
-  property color scrim: Commons.Color.imagePicker.scrim
+  // Omarchy 4.5 dropped Color.imagePicker.scrim with its own picker's dim; the
+  // theme still states it, and the dither below is drawn from it.
+  property color scrim: Commons.Color.composed("image-picker.scrim", "image-picker.scrim-alpha", Commons.Color.background, 0.5)
   property color selectedBorder: Commons.Color.imagePicker.selectedBorder
   property color unselectedBorder: Commons.Color.imagePicker.unselectedBorder
   // The grid, in vpx: thumbnails of 112 x 48 (a wallpaper's 2.4 : 1), three to a
@@ -156,6 +169,24 @@ Item {
 
   function applySelected() {
     var path = currentPath()
+
+    if (themeMode) {
+      themeMode = false
+      root.opened = false
+      if (path) Util.execArgv(["omarchy-theme-set", nameForPath(path)])
+      return
+    }
+
+    if (backgroundMode) {
+      backgroundMode = false
+      root.opened = false
+      if (path) {
+        root.currentBackgroundPath = path
+        Util.execArgv(["omarchy-theme-bg-set", path])
+      }
+      return
+    }
+
     if (!path || !selectionFile) {
       cancel()
       return
@@ -173,6 +204,9 @@ Item {
   }
 
   function cancel() {
+    themeOpenPending = false
+    backgroundOpenPending = false
+
     if (requestActive)
       finishDoneFile(doneFile)
 
@@ -184,6 +218,8 @@ Item {
 
   function closeSelector(nextDoneFile) {
     requestSerial += 1
+    themeOpenPending = false
+    backgroundOpenPending = false
 
     if (requestActive)
       finishDoneFile(doneFile)
@@ -205,6 +241,8 @@ Item {
     root.selectedIndex = root.indexForSelectedImage(newImages)
     root.imageArray = newImages
     root.imagesLoaded = true
+    if (root.backgroundMode && !root.initialBackgroundSelection)
+      root.initialBackgroundSelection = root.currentPath()
 
     if (reveal !== false) {
       root.opened = true
@@ -218,6 +256,10 @@ Item {
       finishDoneFile(doneFile)
 
     requestSerial += 1
+    themeMode = false
+    themeOpenPending = false
+    backgroundMode = false
+    backgroundOpenPending = false
 
     imageDirs = nextImageDirs
     imageRows = nextImageRows
@@ -315,6 +357,14 @@ Item {
     if (payload) {
       try { args = JSON.parse(payload) || {} } catch (e) { args = {} }
     }
+    if (args.source === "themes") {
+      openThemes()
+      return
+    }
+    if (args.source === "backgrounds") {
+      openBackgrounds()
+      return
+    }
     var dirs = String(args.imageDirs || imageDirs)
     var rows = String(args.imageRows || "")
     var sel = String(args.selectedImage || selectedImage)
@@ -327,6 +377,217 @@ Item {
 
   function close() {
     cancel()
+  }
+
+  // The theme and background switchers. Since Omarchy 4.5 the menu summons this
+  // picker with {"source":"themes"} (4.6: {"source":"backgrounds"} too) and it finds
+  // the rows itself; choosing one sets it. The first open waits on the script that
+  // prints the rows, the next ones open from the copy held here and refresh it.
+  function currentThemePreview() {
+    var name = String(themeNameFile.text() || "").trim()
+    var images = ImagePickerModel.loadRows(themeRows)
+    for (var i = 0; i < images.length; i++) {
+      if (nameForPath(images[i].filePath) === name) return images[i].filePath
+    }
+    return ""
+  }
+
+  function openThemes() {
+    if (themeRows) {
+      openThemeRows()
+    } else {
+      // First open before theme rows have been loaded.
+      closeSelector("")
+      themeOpenPending = true
+    }
+    refreshThemeRows()
+  }
+
+  function openThemeRows() {
+    openSelector("", themeRows, currentThemePreview(), "", "", true, true)
+    themeMode = true
+  }
+
+  // A refresh asked mid-refresh queues a second pass instead of leaving the list stale.
+  function refreshThemeRows() {
+    if (themeRowsProc.running) { themeRowsProc.queued = true; return }
+    themeRowsProc.running = true
+  }
+
+  function updateThemeRows(rows) {
+    var changed = rows !== themeRows
+    themeRows = rows
+
+    if (themeOpenPending) {
+      themeOpenPending = false
+      if (rows) openThemeRows()
+    } else if (changed && rows && themeMode && opened) {
+      // A theme was added or removed since the rows were last read: keep the
+      // user's place rather than jumping back to the current one.
+      selectedImage = currentPath() || currentThemePreview()
+      imageRows = rows
+      loadRows(rows, false)
+    }
+  }
+
+  function openBackgrounds() {
+    if (backgroundRows) {
+      openBackgroundRows()
+    } else {
+      closeSelector("")
+      backgroundOpenPending = true
+    }
+    refreshCurrentBackground()
+    refreshBackgroundRows()
+  }
+
+  function openBackgroundRows() {
+    openSelector("", backgroundRows, currentBackgroundPath, "", "", false, false)
+    backgroundMode = true
+    initialBackgroundSelection = currentPath()
+  }
+
+  function refreshBackgroundRows() {
+    if (backgroundRowsProc.running) { backgroundRowsProc.queued = true; return }
+    backgroundRowsProc.activeGeneration = root.backgroundRowsGeneration
+    backgroundRowsProc.running = true
+  }
+
+  function refreshCurrentBackground() {
+    if (currentBackgroundProc.running) { currentBackgroundProc.queued = true; return }
+    currentBackgroundProc.activeGeneration = root.backgroundRowsGeneration
+    currentBackgroundProc.running = true
+  }
+
+  function updateBackgroundRows(rows) {
+    var changed = rows !== backgroundRows
+    backgroundRows = rows
+
+    if (backgroundOpenPending) {
+      backgroundOpenPending = false
+      if (rows) {
+        openBackgroundRows()
+      } else {
+        Util.execDetached("omarchy-notification-send \"$(omarchy-i18n theme.noBackground)\" -t 2000")
+      }
+    } else if (changed && backgroundMode && opened) {
+      if (rows) {
+        selectedImage = (initialBackgroundSelection ? currentPath() : "") || currentBackgroundPath
+        imageRows = rows
+        loadRows(rows, false)
+      } else {
+        backgroundMode = false
+        root.opened = false
+        Util.execDetached("omarchy-notification-send \"$(omarchy-i18n theme.noBackground)\" -t 2000")
+      }
+    }
+  }
+
+  FileView {
+    id: themeNameFile
+    path: root.stateHome + "/omarchy/current/theme.name"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: {
+      reload()
+      // A theme has its own backgrounds: what was read for the last one is stale.
+      root.backgroundRowsGeneration += 1
+      root.backgroundRows = ""
+      root.currentBackgroundPath = ""
+      root.initialBackgroundSelection = ""
+      if (root.backgroundOpenPending || (root.opened && root.backgroundMode)) {
+        root.refreshBackgroundRows()
+        root.refreshCurrentBackground()
+      }
+    }
+  }
+
+  Process {
+    id: themeRowsProc
+    property bool queued: false
+    command: [root.omarchyPath + "/bin/omarchy-theme-switcher", "--print-rows"]
+    stdout: StdioCollector {
+      onStreamFinished: root.updateThemeRows(String(text || "").trim())
+    }
+    onExited: {
+      if (queued) {
+        queued = false
+        running = true
+      }
+    }
+  }
+
+  Process {
+    id: backgroundRowsProc
+    property bool queued: false
+    property int activeGeneration: 0
+    command: [root.omarchyPath + "/bin/omarchy-theme-bg-switcher", "--print-rows"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        if (backgroundRowsProc.activeGeneration !== root.backgroundRowsGeneration) return
+        root.updateBackgroundRows(String(text || "").trim())
+      }
+    }
+    onExited: {
+      if (queued) {
+        queued = false
+        activeGeneration = root.backgroundRowsGeneration
+        running = true
+      }
+    }
+  }
+
+  Process {
+    id: currentBackgroundProc
+    property bool queued: false
+    property int activeGeneration: 0
+    command: ["readlink", "-f", root.stateHome + "/omarchy/current/background"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        if (currentBackgroundProc.activeGeneration !== root.backgroundRowsGeneration) return
+        var resolved = String(text || "").trim()
+        if (!resolved) return
+        root.currentBackgroundPath = resolved
+        // If a command (omarchy-theme-bg-next) changed the wallpaper before this
+        // open, move the highlight to the current one as long as the user has not
+        // moved off the one it opened on.
+        if (root.opened && root.backgroundMode && resolved !== root.selectedImage && root.currentPath() === root.initialBackgroundSelection) {
+          root.selectedImage = resolved
+          root.select(root.selectedImageIndex(), true)
+          root.initialBackgroundSelection = root.currentPath()
+        }
+      }
+    }
+    onExited: {
+      if (queued) {
+        queued = false
+        activeGeneration = root.backgroundRowsGeneration
+        running = true
+      }
+    }
+  }
+
+  // A theme's intro clip is staged while it is highlighted, so that choosing it
+  // plays at once.
+  onThemeModeChanged: if (themeMode) introPrepareTimer.restart()
+
+  Timer {
+    id: introPrepareTimer
+    interval: 75
+    onTriggered: {
+      if (root.opened && root.themeMode && !introPrepare.running) {
+        introPrepare.theme = root.nameForPath(root.currentPath())
+        introPrepare.command = ["omarchy-theme-bg-boot-intro", "--prepare-theme", introPrepare.theme]
+        introPrepare.running = true
+      }
+    }
+  }
+
+  Process {
+    id: introPrepare
+    property string theme: ""
+    onExited: if (root.opened && root.themeMode && theme !== root.nameForPath(root.currentPath())) introPrepareTimer.restart()
   }
 
   function preloadRows(nextImageRows, nextSelectedImage, nextShowLabels, nextFilterable) {
@@ -375,9 +636,9 @@ Item {
     for (var i = 0; i < imageArray.length; i++) if (itemMatches(i)) out.push(i)
     shown = out
   }
-  onImageArrayChanged: rebuildShown()
+  onImageArrayChanged: { rebuildShown(); Qt.callLater(function() { root.reveal() }) }
   onFilterTextChanged: { rebuildShown(); Qt.callLater(function() { root.reveal() }) }
-  onSelectedIndexChanged: Qt.callLater(function() { root.reveal() })
+  onSelectedIndexChanged: { Qt.callLater(function() { root.reveal() }); introPrepareTimer.restart() }
 
   function selectedPosition() { return shown.indexOf(selectedIndex) }
 

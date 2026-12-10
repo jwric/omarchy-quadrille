@@ -3,6 +3,7 @@
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Services.Notifications
@@ -101,7 +102,10 @@ Item {
   readonly property int normalPopupDuration: 8000
   readonly property int maxPopupDuration: 30000
 
-  function durationFor(urgency, expireTimeout) {
+  // Critical waits for you, and so does a sticky one (--sticky: news you would
+  // come back for, like an agent ready).
+  function durationFor(urgency, expireTimeout, sticky) {
+    if (sticky) return 0
     switch (urgency) {
     case NotificationUrgency.Critical:
       return 0
@@ -135,6 +139,13 @@ Item {
 
   function snapshotOf(notification) {
     return NotificationLogic.snapshotOf(notification, Date.now())
+  }
+
+  // Why this notification stays off the screen, or "": Do Not Disturb, or a
+  // fullscreen window on the output in use (see fullscreenOn).
+  function quietReason(notification) {
+    return NotificationLogic.quietReason(notification, NotificationUrgency.Critical,
+      service.doNotDisturb, service.doNotDisturb ? false : fullscreenOn(focusedDisplayName()))
   }
 
   // A notification nobody looks back at:
@@ -171,8 +182,9 @@ Item {
 
     // DND bypass rules: chat apps abuse urgency=critical to force
     // visibility, so critical alone isn't enough — we also require the
-    // sender to be CLI-style. See shouldBypassDnd().
-    if (service.doNotDisturb && !shouldBypassDnd(notification)) {
+    // sender to be CLI-style. See shouldBypassDnd(). A fullscreen window is
+    // quiet the same way: a card over it would end direct scanout.
+    if (quietReason(notification)) {
       // The toast never shows, so the only record a silenced notification
       // can leave is a history entry. Write it straight into history —
       // "what did I miss while silenced" is exactly what history is for.
@@ -185,11 +197,18 @@ Item {
       return
     }
 
+    // An identical copy under a new id takes over the card it repeats.
+    supersedeCopies(snapshot, notification)
+
     persistPopupFile(snapshot)
     watchForUpdates(notification, snapshot)
+    var arrival = { snapshot: snapshot, notification: notification, cancelled: false }
+    arriving = arriving.concat([arrival])
     // Qt.callLater avoids "QV4::Object::insertMember" crashes when a
     // Repeater is mid-incubation while we mutate its model.
     Qt.callLater(function() {
+      arriving = arriving.filter(function(a) { return a !== arrival })
+      if (arrival.cancelled) return
       removePopupsByOriginalId(snapshot.originalId, NotificationLogic.popupFileName(snapshot))
       popupModel.insert(0, snapshot)
       // An update that arrived while the insert was deferred found no row to
@@ -312,6 +331,46 @@ Item {
     }
   }
 
+  // Arrivals whose insertion into the model is still deferred: a burst of
+  // copies lands before the first of them has a row to compare against.
+  property var arriving: []
+
+  // The libnotify actions a live notification offers, less the click's own.
+  function actionsOfRef(ref) {
+    var list = []
+    try { list = ref && ref.actions ? ref.actions : [] } catch (e) { list = [] }
+    return NotificationLogic.senderActions(list)
+  }
+
+  // A notification that repeats, word for word and offering the same buttons, a
+  // card on screen (or about to be) takes that card's place: the older one goes
+  // as a replaces_id replacement does, its file deleted rather than archived,
+  // and is closed at its sender.
+  function supersedeCopies(snapshot, notification) {
+    var buttons = JSON.stringify(actionsOfRef(notification))
+    for (var i = popupModel.count - 1; i >= 0; i--) {
+      var row = popupModel.get(i)
+      // The same id is a replaces_id update, handled where the row is inserted;
+      // a restored row has no sender and is far older than the window anyway.
+      if (!row || row.originalId === snapshot.originalId || isRestoredRow(row)) continue
+      if (!NotificationLogic.isDuplicate(snapshot, row)) continue
+      var ref = liveRefs[row.originalId]
+      if (JSON.stringify(actionsOfRef(ref)) !== buttons) continue
+      deletePopupFileFor(row)
+      popupModel.remove(i)
+      if (ref) releaseSilenced(ref, row.originalId)
+    }
+    for (var j = 0; j < arriving.length; j++) {
+      var waiting = arriving[j]
+      if (waiting.cancelled || waiting.snapshot.originalId === snapshot.originalId) continue
+      if (!NotificationLogic.isDuplicate(snapshot, waiting.snapshot)) continue
+      if (JSON.stringify(actionsOfRef(waiting.notification)) !== buttons) continue
+      waiting.cancelled = true
+      deletePopupFileFor(waiting.snapshot)
+      releaseSilenced(waiting.notification, waiting.snapshot.originalId)
+    }
+  }
+
   function dismissPopup(index) {
     removePopup(index, "dismiss")
   }
@@ -354,6 +413,204 @@ Item {
     while (popupModel.count > 0) dismissPopup(0)
   }
 
+  // ---------------------------------------------------- outputs, fullscreen
+  //
+  // Hyprland refuses direct scanout while any overlay-layer surface exists on a
+  // monitor, so a card over a fullscreen game makes it composite every frame.
+  // Ordinary notifications are therefore quiet there (quietReason) and go to
+  // history like silenced ones; what bypasses Do Not Disturb still shows.
+  // Bumped after Hyprland's window snapshot refreshes, so fullscreenOn() re-evaluates.
+  property int hyprRevision: 0
+
+  function displayNames() {
+    return Quickshell.screens.map(function(screen) { return String(screen.name) })
+  }
+
+  // The output the user is on: where a card would land under their eyes.
+  function focusedDisplayName() {
+    var names = displayNames()
+    var name = Hyprland.focusedMonitor ? String(Hyprland.focusedMonitor.name) : ""
+    return names.indexOf(name) >= 0 ? name : (names[0] || "")
+  }
+
+  // True when a real fullscreen window (mode bit 2: a workspace also reports a
+  // maximized one) fills that output, or the special workspace over it does.
+  function fullscreenOn(name) {
+    var revision = hyprRevision
+    if (!name) return false
+    var screen = null
+    for (var s = 0; s < Quickshell.screens.length; s++)
+      if (String(Quickshell.screens[s].name) === name) screen = Quickshell.screens[s]
+    var monitor = screen ? Hyprland.monitorFor(screen) : null
+    if (!monitor) return false
+    // A special workspace covers the active workspace beneath it, so check
+    // only the visible workspace's windows.
+    var special = monitor.lastIpcObject ? monitor.lastIpcObject.specialWorkspace : null
+    var specialName = special && special.name ? String(special.name) : ""
+    if (specialName) {
+      var all = Hyprland.toplevels ? Hyprland.toplevels.values : []
+      for (var t = 0; t < all.length; t++) {
+        var toplevel = all[t]
+        if (!toplevel || !toplevel.workspace || toplevel.workspace.name !== specialName) continue
+        var topIpc = toplevel.lastIpcObject || {}
+        if ((Number(topIpc.fullscreen) & 2) !== 0) return true
+      }
+      return false
+    }
+    var workspace = monitor.activeWorkspace
+    if (!workspace || !workspace.hasFullscreen) return false
+    var windows = workspace.toplevels ? workspace.toplevels.values : []
+    for (var i = 0; i < windows.length; i++) {
+      var ipc = windows[i].lastIpcObject || {}
+      if ((Number(ipc.fullscreen) & 2) !== 0) return true
+    }
+    return false
+  }
+
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      switch (event.name) {
+      case "urgent":
+        service.raiseUrgent(String(event.data || ""))
+        break
+      case "fullscreen": case "openwindow": case "closewindow": case "movewindowv2":
+      case "activewindowv2": case "workspacev2": case "focusedmonv2": case "changefloatingmode":
+      case "activespecial": case "activespecialv2":
+        hyprRefresh.restart()
+      }
+    }
+  }
+  // Debounce a fullscreen burst, then let the IPC answer land before re-reading.
+  Timer {
+    id: hyprRefresh
+    interval: 100
+    onTriggered: { Hyprland.refreshMonitors(); Hyprland.refreshWorkspaces(); Hyprland.refreshToplevels(); hyprSettle.restart() }
+  }
+  Timer {
+    id: hyprSettle
+    interval: 250
+    onTriggered: service.hyprRevision++
+  }
+
+  // ---------------------------------------------------- the sender's window
+  //
+  // A sender answers an action by raising its window, which Hyprland only marks
+  // urgent: the click that asked for it landed here, so the sender has no
+  // input of its own to show. That click is the consent, so a window of the
+  // sender's going urgent within a few seconds of the action is focused. Anyone
+  // else's is left alone.
+  property double raiseUntil: 0
+  property var raiseFor: null
+
+  // Copied out of the row, which goes with its card before the sender answers.
+  function expectRaise(entry) {
+    raiseFor = { pid: Number(entry && entry.senderPid || 0), app: String(entry && entry.app || "") }
+    raiseUntil = Date.now() + 3000
+  }
+
+  function openWindows() {
+    var list = Hyprland.toplevels ? Hyprland.toplevels.values : []
+    var out = []
+    for (var i = 0; i < list.length; i++) {
+      var ipc = list[i].lastIpcObject
+      var wmClass = String((ipc && ipc["class"]) || "")
+      if (wmClass) out.push({ wmClass: wmClass,
+                              address: String((ipc && ipc.address) || ""),
+                              pid: Number((ipc && ipc.pid) || 0) })
+    }
+    return out
+  }
+
+  function raiseUrgent(address) {
+    if (Date.now() > raiseUntil || !raiseFor) return
+    var want = "0x" + address
+    var windows = openWindows()
+    for (var i = 0; i < windows.length; i++) {
+      if (windows[i].address !== want || !NotificationLogic.windowMatchesSender(windows[i], raiseFor)) continue
+      raiseUntil = 0
+      focusWindow(windows[i])
+      return
+    }
+  }
+
+  // By address, because a class is not an identity.
+  function focusWindow(win) {
+    if (!win || !/^0x[0-9a-f]+$/i.test(String(win.address || ""))) return
+    Hyprland.dispatch('hl.dsp.focus({window = hl.get_window("address:' + win.address + '")})')
+  }
+
+  // -------------------------------------------------------------- keyboard
+  //
+  // Notifications never take the keyboard on their own: a card grabbing focus
+  // as it arrived would swallow whatever you were typing. A keybinding starts
+  // this instead. The newest card is selected; j, k or the arrows move between
+  // cards, Enter clicks the card, Delete dismisses it, and Escape, a click, or
+  // a few idle seconds give the keyboard back. Clocks hold meanwhile, so a card
+  // does not leave while you are choosing it. Stock's number keys press a
+  // card's buttons, which these cards do not draw.
+  property bool keyboardMode: false
+  property int keyboardIndex: -1
+  // Asked once: the output that has the keyboard must not change under a choice.
+  property string keyboardScreen: ""
+
+  Timer { id: keyboardIdle; interval: 10000; onTriggered: service.stopKeyboard() }
+
+  function startKeyboard() {
+    if (popupModel.count === 0) return false
+    var focused = Hyprland.focusedMonitor
+    keyboardScreen = focused ? String(focused.name) : String(Quickshell.screens[0].name)
+    keyboardIndex = 0
+    keyboardMode = true
+    keyboardIdle.restart()
+    return true
+  }
+
+  function stopKeyboard() {
+    if (!keyboardMode) return
+    keyboardIdle.stop()
+    keyboardMode = false
+    keyboardIndex = -1
+  }
+
+  // The selection is a row, and rows shift: it follows its card when one arrives
+  // above it, and lands on the card that took its place when it goes.
+  Connections {
+    target: popupModel
+    function onRowsInserted(parent, first, last) {
+      if (service.keyboardMode && first <= service.keyboardIndex)
+        service.keyboardIndex += last - first + 1
+    }
+    function onRowsRemoved(parent, first, last) {
+      if (!service.keyboardMode) return
+      if (popupModel.count === 0) service.stopKeyboard()
+      else if (last < service.keyboardIndex) service.keyboardIndex -= last - first + 1
+      else if (first <= service.keyboardIndex) service.keyboardIndex = Math.min(first, popupModel.count - 1)
+    }
+  }
+
+  // True when the key was ours.
+  function keyboardPressed(key) {
+    if (!keyboardMode) return false
+    keyboardIdle.restart()
+    if (key === Qt.Key_Escape) {
+      stopKeyboard()
+    } else if (key === Qt.Key_Down || key === Qt.Key_J || key === Qt.Key_Tab) {
+      keyboardIndex = Math.min(keyboardIndex + 1, popupModel.count - 1)
+    } else if (key === Qt.Key_Up || key === Qt.Key_K || key === Qt.Key_Backtab) {
+      keyboardIndex = Math.max(keyboardIndex - 1, 0)
+    } else if (key === Qt.Key_Return || key === Qt.Key_Enter) {
+      var selected = keyboardIndex
+      stopKeyboard()
+      invokePopupDefault(selected)
+    } else if (key === Qt.Key_Delete || key === Qt.Key_Backspace) {
+      dismissPopup(keyboardIndex)
+    } else {
+      return false
+    }
+    return true
+  }
+
   // Run the popup's click action, then dismiss. Omarchy's own toasts carry the
   // action as an argv vector in the `execArgv` role (see execArgvFromHints),
   // which the persistence files preserve, so restored toasts stay clickable.
@@ -362,6 +619,8 @@ Item {
   function invokePopupDefault(index) {
     if (index < 0 || index >= popupModel.count) return
     var entry = popupModel.get(index)
+    // A newer choice outranks the answer still owed to an older one.
+    raiseUntil = 0
 
     // Run the argv (via Util.execArgv, no shell interpretation). Detached so it
     // outlives the shell, which installer toasts depend on: they restart it.
@@ -376,26 +635,57 @@ Item {
     var ref = entry && !isRestoredRow(entry) ? liveRefs[entry.originalId] : null
     var invoked = false
     try {
-      if (ref && ref.actions) {
-        for (var i = 0; i < ref.actions.length; i++) {
-          var action = ref.actions[i]
-          if (action && action.identifier === "default") {
-            action.invoke()
-            invoked = true
-            break
-          }
-        }
-      }
+      invoked = invokeSenderAction(ref, "default")
     } catch (e) {
       // Notification already torn down by the server — fall through to focus.
       console.warn("invoke default failed:", e)
     }
+    // The sender answers by raising its window; see raiseUrgent.
+    if (invoked) expectRaise(entry)
     // Chat apps (Slack, Discord, Vesktop, etc.) rarely register a "default"
     // libnotify action — they just expect clicking the notification to
     // focus their window. Fall back to focusing the sending app by class so
     // that click-to-jump actually works.
     if (!invoked) focusApp(entry)
     dismissPopup(index)
+  }
+
+  // Fire the sender's action with this identifier, if the sender is still
+  // there to hear it.
+  function invokeSenderAction(ref, identifier) {
+    if (!ref || !ref.actions) return false
+    for (var i = 0; i < ref.actions.length; i++) {
+      var action = ref.actions[i]
+      if (action && action.identifier === identifier) {
+        action.invoke()
+        return true
+      }
+    }
+    return false
+  }
+
+  // Press the n-th (from 1) thing the card at index offers, numbered as stock
+  // numbers its buttons: the click command first when it has one (what an
+  // --action card's first button is), then the sender's own actions. These
+  // cards draw none, so only a script asks. True when something was pressed.
+  function pressAction(index, n) {
+    if (index < 0 || index >= popupModel.count || !(n >= 1)) return false
+    var entry = popupModel.get(index)
+    var argv = NotificationLogic.parseExecArgv(entry ? entry.execArgv : "")
+    if (argv) {
+      if (n === 1) { invokePopupDefault(index); return true }
+      n -= 1
+    }
+    var ref = entry && !isRestoredRow(entry) ? liveRefs[entry.originalId] : null
+    var action = actionsOfRef(ref)[n - 1]
+    if (!action) return false
+    raiseUntil = 0
+    var pressed = false
+    try { pressed = invokeSenderAction(ref, action.id) } catch (e) { pressed = false }
+    if (!pressed) return false
+    expectRaise(entry)
+    dismissPopup(index)
+    return true
   }
 
   // Try to focus an existing Hyprland window matching the notification's
@@ -669,6 +959,8 @@ Item {
         image: row.image,
         glyph: row.glyph || "",
         execArgv: row.execArgv || "",
+        sticky: row.sticky === true,
+        senderPid: row.senderPid || 0,
         urgency: row.urgency,
         timestamp: row.timestamp
       }, imagesDir).entry)
@@ -693,6 +985,8 @@ Item {
         image: "",
         glyph: "󰂚",
         execArgv: "",
+        sticky: false,
+        senderPid: 0,
         urgency: NotificationUrgency.Low,
         expireTimeout: 0,
         timestamp: Date.now()
@@ -726,7 +1020,7 @@ Item {
     var live = []
     for (var i = 0; i < entries.length; i++) {
       var entry = entries[i]
-      var duration = durationFor(entry.urgency, entry.expireTimeout)
+      var duration = durationFor(entry.urgency, entry.expireTimeout, entry.sticky)
       if (NotificationLogic.popupExpired(entry, duration, now)) {
         // It would have expired on screen had the shell kept running, so it
         // gets archived exactly like an expiry that happened while it did.
@@ -845,8 +1139,11 @@ Item {
       // The glob-through-bash tolerates a missing/empty dir (first run).
       // awk 1 (not cat) so a torn file missing its trailing newline can't
       // glue itself onto the next file and take a valid popup down with it.
+      // Only this service's own files, named <ms>-<id>.json: stock keeps
+      // live.json, history.json and quiet.json in the same directory, and each
+      // of those would read back as a blank toast.
       restorePopupsProc.command = ["bash", "-c",
-        "awk 1 \"$1\"/*.json 2>/dev/null || true", "--", service.popupStateDir]
+        "awk 1 \"$1\"/[0-9]*-*.json 2>/dev/null || true", "--", service.popupStateDir]
       restorePopupsProc.running = true
       // Safe beside the restore read: it only re-persists entries whose
       // JSON exists, exactly the images the sweep keeps.
@@ -902,6 +1199,58 @@ Item {
       return "ok"
     }
 
+    // SUPER + comma: click the most recent popup, which dismisses it when it
+    // has nothing to run. These cards draw no buttons, so unlike stock's this
+    // never has several things to choose between.
+    function act(): string {
+      if (popupModel.count === 0) return "none"
+      service.invokePopupDefault(0)
+      return "ok"
+    }
+
+    function count(): string { return String(popupModel.count) }
+
+    // Press button n (from 1) on the newest card. These cards draw no buttons;
+    // see pressAction for what the numbers mean here.
+    function invokeAction(n: int): string {
+      return service.pressAction(0, n) ? "ok" : "none"
+    }
+
+    // Stock opens its stacked deck as hovering would, or closes it. These cards
+    // never stack, so there is nothing to open: always collapsed.
+    function expand(): string { return "collapsed" }
+
+    // What the daemon thinks is true, for scripts to check. The same keys as
+    // stock's; there is one list of cards and every output shows it.
+    function probe(): string {
+      var names = service.displayNames()
+      var focused = service.focusedDisplayName()
+      var row = service.keyboardMode && service.keyboardIndex >= 0 && service.keyboardIndex < popupModel.count
+        ? popupModel.get(service.keyboardIndex) : null
+      var surfaces = []
+      for (var i = 0; i < popupVariants.instances.length; i++) {
+        var surface = popupVariants.instances[i]
+        surfaces.push({ display: surface.modelData ? String(surface.modelData.name) : "",
+                        mapped: surface.visible === true, stepAside: surface.stepAside === true,
+                        showing: surface.visible === true })
+      }
+      return JSON.stringify({ toasts: popupModel.count,
+        doNotDisturb: service.doNotDisturb, expanded: false,
+        keyboardMode: service.keyboardMode,
+        keyboardKey: row ? NotificationLogic.imageStem(row) : "",
+        displays: names, focusedDisplay: focused,
+        targetDisplay: service.keyboardMode ? service.keyboardScreen : focused,
+        notificationDisplays: popupModel.count > 0 ? names : [],
+        surfaces: surfaces })
+    }
+
+    // SUPER + CTRL + comma: hand the keyboard to the notifications until Escape
+    // or a choice, or take it back.
+    function keyboard(): string {
+      if (service.keyboardMode) { service.stopKeyboard(); return "off" }
+      return service.startKeyboard() ? "on" : "none"
+    }
+
     // Fire the default action on the most recent popup, then dismiss it.
     function invokeLast(): string {
       if (popupModel.count === 0) return "none"
@@ -949,22 +1298,38 @@ Item {
   // One PanelWindow per output (Variants on Quickshell.screens) holding the
   // stacked toast cards. Layer is Overlay, exclusionMode Ignore, no
   // keyboard focus — popups are passive surfaces and must never steal input
-  // from the focused application.
+  // from the focused application, until a keybinding hands them the keyboard.
 
   Variants {
+    id: popupVariants
     model: Quickshell.screens
 
     PanelWindow {
       id: popupWindow
       required property var modelData
       screen: modelData
+      // Mapped only while there is a card, so an idle desktop holds no overlay
+      // surface and a fullscreen window can still be scanned out.
       visible: popupModel.count > 0
+      // For `probe`: a fullscreen window fills this output.
+      readonly property bool stepAside: service.fullscreenOn(String(modelData.name))
 
       WlrLayershell.namespace: "omarchy-notifications"
-      WlrLayershell.layer: WlrLayer.Overlay
-      WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+      // Below the boot cover, which is also an overlay, until it has gone.
+      readonly property bool coverPending: !!(service.shell && service.shell.bootIntro
+                                              && service.shell.bootIntro.startupPending)
+      WlrLayershell.layer: coverPending ? WlrLayer.Top : WlrLayer.Overlay
+      readonly property bool takesKeyboard: service.keyboardMode && service.keyboardScreen === String(modelData.name)
+      WlrLayershell.keyboardFocus: takesKeyboard ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
       exclusionMode: ExclusionMode.Ignore
       color: "transparent"
+
+      Item {
+        focus: popupWindow.takesKeyboard
+        Keys.onPressed: function(event) {
+          event.accepted = service.keyboardPressed(event.key)
+        }
+      }
 
       // The pixel grid of this screen: toasts sit on it (quadrille.notifications).
       readonly property var g: Px.forWindow(popupWindow)
@@ -1020,6 +1385,7 @@ Item {
             required property string body
             required property string image
             required property string glyph
+            required property bool sticky
             required property int urgency
             required property double expireTimeout
             required property double timestamp
@@ -1030,9 +1396,9 @@ Item {
             Layout.alignment: Qt.AlignRight
             implicitHeight: card.implicitHeight
 
-            readonly property real lifetime: service.durationFor(cardSlot.urgency, cardSlot.expireTimeout)
+            readonly property real lifetime: service.durationFor(cardSlot.urgency, cardSlot.expireTimeout, cardSlot.sticky)
             property real remainingLifetime: 1.0
-            readonly property bool ticking: cardSlot.lifetime > 0 && !card.hovered
+            readonly property bool ticking: cardSlot.lifetime > 0 && !card.hovered && !service.keyboardMode
 
             // A client updating this notification in place rewrites the row
             // under the card (see refreshPopup). New text deserves a full look,
@@ -1071,9 +1437,23 @@ Item {
               cornerRadius: service.cornerRadius
               fontFamily: service.shell && service.shell.bar ? service.shell.bar.fontFamily : ""
               glyph: cardSlot.glyph
+              library: service.shell ? service.shell.appLibrary : null
 
               onCloseRequested: service.dismissPopup(cardSlot.index)
-              onCardClicked: service.invokePopupDefault(cardSlot.index)
+              // A click is the mouse taking over: it ends keyboard mode, which
+              // would otherwise keep the keyboard from the app it opened.
+              onCardClicked: {
+                service.stopKeyboard()
+                service.invokePopupDefault(cardSlot.index)
+              }
+            }
+
+            // Stands clear of the card, whose own border would swallow the marks.
+            Loader {
+              anchors.fill: card
+              anchors.margins: -popupWindow.g.px(2)
+              active: service.keyboardIndex === cardSlot.index
+              sourceComponent: Brackets { arm: 6 }
             }
           }
         }

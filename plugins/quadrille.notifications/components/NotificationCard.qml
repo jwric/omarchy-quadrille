@@ -3,8 +3,8 @@
 // This replaces the stock card (plugins/notifications/components/
 // NotificationCard.qml) and keeps its contract: Service.qml sets `app`,
 // `appIcon`, `summary`, `body`, `image`, `glyph`, `urgency`, `timestamp`,
-// `cornerRadius` and `fontFamily`, reads `hovered` and the implicit size, and
-// listens for `closeRequested` and `cardClicked`.
+// `cornerRadius`, `fontFamily` and `library`, reads `hovered` and the implicit
+// size, and listens for `closeRequested` and `cardClicked`.
 //
 // What it draws: a hairline zone on the ground, the app in muted capitals, the
 // summary in ink and the body below it, set on whole 6 x 12 cells and wrapped
@@ -36,6 +36,9 @@ Item {
   // Square, always: kept so the service can keep assigning it.
   property int cornerRadius: 0
   property string fontFamily: ""
+  // The shell's app library, when there is one: it knows icons Qt's themed
+  // lookup keeps missing, and the user's own icon sets.
+  property var library: null
 
   readonly property bool hovered: hoverTracker.hovered
 
@@ -57,7 +60,18 @@ Item {
     if (value.length === 0) return ""
     if (value.indexOf("file://") === 0 || value.indexOf("image://") === 0) return value
     if (value.charAt(0) === "/") return Util.fileUrl(value)
-    return Quickshell.iconPath(value, true)
+    var lib = root.library
+    var indexed = lib && lib.iconIndex && Object.prototype.hasOwnProperty.call(lib.iconIndex, value)
+      ? String(lib.iconIndex[value]) : ""
+    // A user icon set (Papercraft, Arcade) outranks Qt's cached themed lookup,
+    // and its source carries ?theme= so it redraws on a theme switch.
+    if (indexed && lib.userIconsPath && indexed.indexOf(lib.userIconsPath) === 0)
+      return lib.iconSource(value)
+    var themed = Quickshell.iconPath(value, true)
+    if (themed) return themed
+    // Qt can keep missing an installed icon; the library's index refreshes on
+    // app changes and still has it.
+    return indexed ? lib.iconSource(value) : ""
   }
 
   // The body arrives as the markup the spec allows; the card shows its text.

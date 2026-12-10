@@ -1739,7 +1739,7 @@ mod tests {
             recorder
                 .calls()
                 .iter()
-                .filter(|call| call.as_str() == "omarchy-system-shutdown")
+                .filter(|call| call.as_str() == "omarchy-system shutdown")
                 .count(),
             1,
             "{:?}",
@@ -1754,9 +1754,9 @@ mod tests {
         // from the table, so the commands above are only ever written down.
         let (recorder, shared) = Recorder::shared();
 
-        let _ = shared.run("omarchy-system-shutdown", &[], commands::TIMEOUT);
+        let _ = shared.run("omarchy-system", &["shutdown"], commands::TIMEOUT);
 
-        assert_eq!(recorder.calls(), ["omarchy-system-shutdown"]);
+        assert_eq!(recorder.calls(), ["omarchy-system shutdown"]);
         let _ = power::Session::ALL;
     }
 

@@ -11,6 +11,8 @@ BarWidget {
   moduleName: "quadrille.sysmon"
 
   readonly property var g: Px.of(root)
+  // the bar says when a fullscreen window covers it, and nothing needs sampling then
+  readonly property bool acceptsUnderFullscreen: true
 
   property real cpu: 0
   property real mem: 0
@@ -61,7 +63,7 @@ BarWidget {
   }
   Timer {
     interval: root.interval
-    running: root.visible
+    running: root.visible && !root.underFullscreen
     repeat: true
     triggeredOnStart: true
     onTriggered: { stat.reload(); meminfo.reload() }

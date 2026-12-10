@@ -1,7 +1,9 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Networking
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 import "Q"
@@ -23,9 +25,13 @@ Panel {
   property var hostWidget: null
   readonly property var barIdentity: hostWidget || root
 
+  // Open-Meteo's API answers curl's default User-Agent with 403 Forbidden,
+  // which leaves the forecast fetch failing and the bar widget hidden.
+  // Identify the caller the way the API asks and the same query answers 200.
+  readonly property string openMeteoUserAgent: "omarchy-shell (+https://github.com/omacom/omarchy)"
+
   function open() {
     openedFromHotkey = false
-    setCenterHoverRevealSuppressed(false)
     root.controller.show()
     locationFile.reload()
     root.refresh()
@@ -36,18 +42,9 @@ Panel {
     root.controller.show()
     locationFile.reload()
     root.refresh()
-    // Set after showing, not before: showing hands the popout coordinator
-    // over, which closes whichever panel was open, and that close clears the
-    // shared flag. Deferring means the panel taking over always wins, while
-    // a handoff to a panel that does not manage the flag still leaves it
-    // cleared rather than stuck on.
-    Qt.callLater(function() {
-      if (root.opened) setCenterHoverRevealSuppressed(true)
-    })
   }
 
   function close() {
-    setCenterHoverRevealSuppressed(false)
     if (root.editingLocation) root.cancelEditingLocation()
     root.controller.hide()
   }
@@ -63,25 +60,29 @@ Panel {
     return false
   }
 
-  function setCenterHoverRevealSuppressed(value) {
-    if (root.bar && typeof root.bar.setCenterHoverRevealSuppressed === "function")
-      root.bar.setCenterHoverRevealSuppressed(value)
-    else if (root.bar && "centerHoverRevealSuppressed" in root.bar)
-      root.bar.centerHoverRevealSuppressed = value
-  }
-
   // Parsed wttr.in j1 response. Kept on failure so stale data stays visible.
   property var report: null
+  property string reportQuery: ""
+  property string forecastRequestQuery: ""
   property var dailyForecastReport: null
-  property string wttrLocation: ""
 
   // Configured location, read from the weather.json state file (owned by
-  // omarchy-weather-location). The query is the wttr.in path segment
-  // (coordinates when stored, else the encoded name); empty means IP
-  // auto-detect. The watch makes hand edits take effect live.
-  property var configuredLocationState: ({ name: "", latitude: null, longitude: null })
+  // omarchy-weather-location). The watch makes hand edits take effect live.
+  property var configuredLocationState: ({ name: "", latitude: null, longitude: null, country: "" })
   readonly property string configuredLocation: configuredLocationState.name
-  readonly property string locationQuery: Model.wttrLocationQuery(configuredLocationState.name, configuredLocationState.latitude, configuredLocationState.longitude)
+
+  // With nothing configured, where geo.omarchy.org places this network, in the
+  // same shape. Kept when a later lookup fails.
+  property var detectedLocationState: ({ name: "", latitude: null, longitude: null, country: "" })
+  property bool detectingLocation: false
+  readonly property bool autoLocation: Model.isAutoLocation(configuredLocationState)
+  onAutoLocationChanged: if (autoLocation) detectLocation()
+
+  // The query is the wttr.in path segment (coordinates when known, else the
+  // encoded name); empty means wttr.in's own IP auto-detect, used only when
+  // geo.omarchy.org could not answer.
+  readonly property var locationState: Model.effectiveLocation(configuredLocationState, detectedLocationState)
+  readonly property string locationQuery: Model.wttrLocationQuery(locationState.name, locationState.latitude, locationState.longitude)
 
   // Keep the previous report visible while the new location loads. The
   // editor remains open with a spinner, so stale data is never presented
@@ -132,23 +133,36 @@ Panel {
   // wttr's current conditions when available; open-meteo's (bundled with the
   // much faster daily forecast fetch) fill the hero while wttr is in flight.
   readonly property bool hasConfiguredCoordinates: !isNaN(parseFloat(String(configuredLocationState.latitude))) && !isNaN(parseFloat(String(configuredLocationState.longitude)))
+  readonly property bool hasCoordinates: !isNaN(parseFloat(String(locationState.latitude))) && !isNaN(parseFloat(String(locationState.longitude)))
   readonly property var openMeteoCurrent: Model.openMeteoCurrentCondition(dailyForecastReport)
-  readonly property var current: (hasConfiguredCoordinates && openMeteoCurrent) ? openMeteoCurrent : ((report && report.current_condition && report.current_condition[0]) ? report.current_condition[0] : openMeteoCurrent)
-  readonly property var areaInfo: report && report.nearest_area && report.nearest_area[0] ? report.nearest_area[0] : null
+  readonly property var current: (hasCoordinates && openMeteoCurrent) ? openMeteoCurrent : ((report && report.current_condition && report.current_condition[0]) ? report.current_condition[0] : openMeteoCurrent)
+  readonly property var areaInfo: (report && reportQuery === locationQuery && report.nearest_area && report.nearest_area[0]) ? report.nearest_area[0] : null
   readonly property var forecastDays: buildForecastDays()
   readonly property string reportCountry: areaInfo && areaInfo.country && areaInfo.country[0] ? areaInfo.country[0].value : ""
 
-  readonly property bool useImperial: Model.shouldUseImperial(setting("unit", ""), Qt.locale().name, reportCountry)
+  // The country the units follow: the pinned place's own, which weather.json
+  // and geo.omarchy.org both carry, so a wttr.in failure cannot flip a foreign
+  // location to US units. wttr.in's report answers next, then the locale.
+  readonly property string unitCountry: String(locationState.country || "") || reportCountry
+  readonly property string unitLocale: Model.measurementLocale(Quickshell.env("LC_ALL"), Quickshell.env("LC_MEASUREMENT"), Quickshell.env("LANG") || Qt.locale().name)
+
+  readonly property bool useImperial: Model.shouldUseImperial(setting("unit", ""), unitLocale, unitCountry)
 
   // Auto-refresh interval in minutes; clamped to a sane minimum.
   readonly property int refreshMinutes: Math.max(1, parseInt(setting("refreshMinutes", 15), 10) || 15)
 
-  readonly property string reportLocation:  configuredLocation || wttrLocation || (areaInfo && areaInfo.areaName && areaInfo.areaName[0] ? areaInfo.areaName[0].value : "")
-  readonly property string reportTempNum:   current ? String(useImperial ? current.temp_F : current.temp_C) : ""
+  readonly property string reportLocation:  configuredLocation || (autoLocation ? detectedLocationState.name : "") || (areaInfo && areaInfo.areaName && areaInfo.areaName[0] ? areaInfo.areaName[0].value : "")
+  readonly property string reportTempNum:   current ? displayNumber(useImperial ? current.temp_F : current.temp_C) : ""
   readonly property string tempUnit:        "°" + (useImperial ? "F" : "C")
   readonly property string reportFeels:     current ? formatTemp(useImperial ? current.FeelsLikeF : current.FeelsLikeC) : ""
-  readonly property string reportWind:      current ? (useImperial ? (current.windspeedMiles + " mph") : (current.windspeedKmph + " km/h")) : ""
-  readonly property string reportHumidity:  current ? (current.humidity + "%") : ""
+  readonly property string reportWind:      current ? (useImperial ? (displayNumber(current.windspeedMiles) + " mph") : (displayNumber(current.windspeedKmph) + " km/h")) : ""
+  readonly property string reportHumidity:  current ? (displayNumber(current.humidity) + "%") : ""
+
+  // The report's numbers arrive as strings ("13"), and blank when missing.
+  function displayNumber(value) {
+    if (value === undefined || value === null || value === "") return ""
+    return Commons.I18n.formatNumber(value)
+  }
 
   function refresh() {
     // Each full refresh cycle gets a fresh retry budget, so an earlier
@@ -156,19 +170,28 @@ Panel {
     // starve retries for the rest of the session.
     forecastRetries = 0
     dailyForecastRetries = 0
-    if (!forecastProc.running) forecastProc.running = true
-    if (root.locationQuery === "" && !locationProc.running) locationProc.running = true
-    // With stored coordinates this fetches open-meteo right away — no need
-    // to wait for the slow wttr response. Without them it's a no-op until
-    // wttr reports the detected area.
+    // Until geo.omarchy.org answers there is nothing to ask for: wait for it
+    // rather than have wttr.in look this machine up. Its answer, or its
+    // failure, refreshes again.
+    if (detectingLocation && locationQuery === "") return
+    startForecast()
+    // With coordinates this fetches open-meteo right away — no need to wait
+    // for the slow wttr response. Without them it's a no-op until wttr
+    // reports the area.
     refreshDailyForecast(null)
+  }
+
+  function detectLocation() {
+    if (locationProc.running) return
+    detectingLocation = true
+    locationProc.running = true
   }
 
   function refreshDailyForecast(sourceReport) {
     if (dailyForecastProc.running) return
 
-    var lat = parseFloat(String(root.configuredLocationState.latitude))
-    var lon = parseFloat(String(root.configuredLocationState.longitude))
+    var lat = parseFloat(String(root.locationState.latitude))
+    var lon = parseFloat(String(root.locationState.longitude))
     if (isNaN(lat) || isNaN(lon)) {
       var area = sourceReport && sourceReport.nearest_area && sourceReport.nearest_area[0] ? sourceReport.nearest_area[0] : root.areaInfo
       if (!area) return
@@ -184,13 +207,18 @@ Panel {
       + "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day"
       + "&forecast_days=4"
       + "&timezone=auto"
-    dailyForecastProc.command = ["curl", "-fsS", "--max-time", "5", url]
+    dailyForecastProc.command = ["curl", "-fsS", "--max-time", "5", "-A", root.openMeteoUserAgent, url]
     dailyForecastProc.running = true
   }
 
   // ---- Location editing. Clicking the location label swaps it for a search
   //      field; picking a geocoded suggestion persists name + coordinates to
   //      the module's shell.json entry. An empty commit returns to auto.
+  // The search field lives in the panel's lazily built content.
+  function locationInput() {
+    return locationField
+  }
+
   function startEditingLocation() {
     editingLocation = true
     savingLocation = false
@@ -198,6 +226,8 @@ Panel {
     locationSuggestions = []
     suggestionIndex = 0
     Qt.callLater(function() {
+      var locationField = root.locationInput()
+      if (!locationField) return
       locationField.text = root.configuredLocation
       locationField.selectAll()
       locationField.forceActiveFocus()
@@ -214,6 +244,8 @@ Panel {
   }
 
   function commitLocation() {
+    var locationField = root.locationInput()
+    if (!locationField) return
     var location = Model.locationCommit(locationField.text, locationSuggestions, suggestionIndex)
     if (location.name === "") {
       clearLocation()
@@ -224,14 +256,14 @@ Panel {
     configuredLocationState = {
       name: location.name,
       latitude: location.latitude,
-      longitude: location.longitude
+      longitude: location.longitude,
+      country: location.country || ""
     }
-    persistLocation(location.name, location.latitude, location.longitude)
+    persistLocation(location.name, location.latitude, location.longitude, location.country)
   }
 
   function clearLocation() {
     persistLocation("", null, null)
-    wttrLocation = ""
     cancelEditingLocation()
   }
 
@@ -242,29 +274,37 @@ Panel {
     configuredLocationState = {
       name: suggestion.name,
       latitude: suggestion.latitude,
-      longitude: suggestion.longitude
+      longitude: suggestion.longitude,
+      country: suggestion.country || ""
     }
-    persistLocation(suggestion.name, suggestion.latitude, suggestion.longitude)
+    persistLocation(suggestion.name, suggestion.latitude, suggestion.longitude, suggestion.country)
   }
 
   function finishSavingLocation() {
     if (savingLocation && savingLocationQueryStarted) cancelEditingLocation()
   }
 
-  function persistLocation(name, latitude, longitude) {
+  // The country rides along so the panel can pick units from the place itself
+  // rather than whichever provider happens to answer first.
+  function persistLocation(name, latitude, longitude, country) {
+    var args = ["omarchy-weather-location"]
     if (name && latitude !== null && longitude !== null)
-      locationSaveProc.command = ["omarchy-weather-location", "--set", name, latitude + "," + longitude]
+      args = args.concat(["--set", name, latitude + "," + longitude])
     else if (name)
-      locationSaveProc.command = ["omarchy-weather-location", "--set", name]
+      args = args.concat(["--set", name])
     else
-      locationSaveProc.command = ["omarchy-weather-location", "--clear"]
+      args.push("--clear")
+    if (name && country) args = args.concat(["--country", country])
+
+    locationSaveProc.command = args
     locationSaveProc.running = true
   }
 
   // Debounced geocoding. Only one curl runs at a time; if the query moved on
   // while a fetch was in flight, the latest query is fetched right after.
   function requestGeocode() {
-    var query = locationField.text.trim()
+    var locationField = root.locationInput()
+    var query = locationField ? locationField.text.trim() : ""
     if (query.length < 2) {
       locationSuggestions = []
       return
@@ -275,7 +315,7 @@ Panel {
 
   function startGeocode() {
     geocodeActiveQuery = geocodePendingQuery
-    geocodeProc.command = ["curl", "-fsS", "--max-time", "5",
+    geocodeProc.command = ["curl", "-fsS", "--max-time", "5", "-A", root.openMeteoUserAgent,
       "https://geocoding-api.open-meteo.com/v1/search?name=" + encodeURIComponent(geocodeActiveQuery) + "&count=5&language=en&format=json"]
     geocodeProc.running = true
   }
@@ -305,16 +345,17 @@ Panel {
   }
 
   function formatTemp(value) {
-    return Model.formatTemp(value, useImperial)
+    return Model.formatTemp(value, useImperial, Commons.I18n.formatNumber)
   }
 
   function dayName(dateString) {
-    return Model.dayName(dateString, function(date) { return Qt.formatDate(date, "dddd") })
+    var locale = Qt.locale(Commons.I18n.formatLocale)
+    return Model.dayName(dateString, function(date) { return locale.standaloneDayName(date.getDay(), Locale.LongFormat) })
   }
 
   // Bare degree value (no unit letter), used in the forecast row.
   function bareTempForDay(day, kind) {
-    return Model.bareTempForDay(day, kind, useImperial)
+    return Model.bareTempForDay(day, kind, useImperial, Commons.I18n.formatNumber)
   }
 
   // Representative icon for a forecast day: the hourly entry nearest noon.
@@ -331,12 +372,22 @@ Panel {
     return Model.iconForCode(code, night)
   }
 
+  function startForecast() {
+    if (forecastProc.running) return
+    forecastRequestQuery = locationQuery
+    forecastProc.running = true
+  }
+
   Process {
     id: forecastProc
-    command: ["curl", "-fsS", "--max-time", "10", "https://wttr.in/" + root.locationQuery + "?format=j1"]
+    command: ["curl", "-fsS", "--max-time", "10", "https://wttr.in/" + root.forecastRequestQuery + "?format=j1"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        if (root.forecastRequestQuery !== root.locationQuery) {
+          Qt.callLater(root.startForecast)
+          return
+        }
         var raw = String(text || "").trim()
         if (!raw) {
           root.scheduleForecastRetry()
@@ -345,14 +396,16 @@ Panel {
         try {
           var parsed = JSON.parse(raw)
           root.report = parsed
+          root.reportQuery = root.forecastRequestQuery
           if (!root.hasConfiguredCoordinates)
             root.label = Model.provisionalCurrentIcon(parsed.current_condition && parsed.current_condition[0], root.label)
           root.forecastRetries = 0
           if (Model.weatherResponseCompletesSave(root.hasConfiguredCoordinates, "wttr"))
             root.finishSavingLocation()
-          // Stored coordinates already drove the fast open-meteo fetch from
-          // refresh(); only auto-detect needs the area wttr reported.
-          if (isNaN(parseFloat(String(root.configuredLocationState.latitude))))
+          // Known coordinates already drove the fast open-meteo fetch from
+          // refresh(); only a name, or wttr's own IP lookup, needs the area
+          // wttr reported.
+          if (!root.hasCoordinates)
             root.refreshDailyForecast(parsed)
         } catch (e) {
           // Keep last-good report visible, but try again shortly.
@@ -373,7 +426,7 @@ Panel {
   Timer {
     id: forecastRetryTimer
     interval: 2500
-    onTriggered: if (!forecastProc.running) forecastProc.running = true
+    onTriggered: root.startForecast()
   }
 
   // With configured coordinates this fetch is the only thing that updates the
@@ -454,18 +507,34 @@ Panel {
     }
   }
 
+  // Omarchy's own lookup: city and coordinates from Cloudflare's view of
+  // this network, in weather.json's shape.
   Process {
     id: locationProc
-    command: ["curl", "-fsS", "--max-time", "4", "https://wttr.in/?format=%l"]
+    command: ["curl", "-fsS", "--max-time", "4", "https://geo.omarchy.org/"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        var raw = String(text || "").trim()
-        if (!raw) return
-        root.wttrLocation = raw.split(",")[0]
+        root.detectingLocation = false
+        var detected = Model.parseLocationFile(text)
+        var query = Model.wttrLocationQuery(detected.name, detected.latitude, detected.longitude)
+        // A new place changes locationQuery, which refreshes. An unchanged
+        // one was already fetched; a failure keeps the last place, or with
+        // none falls back to wttr.in's own lookup.
+        if (query !== "" && query !== root.locationQuery)
+          root.detectedLocationState = detected
+        else if (root.locationQuery === "")
+          root.refresh()
       }
     }
   }
+
+  // Refetch the moment NetworkManager reports full internet connectivity, so a
+  // slow Wi-Fi join at boot or wake doesn't leave the bar empty until the next
+  // scheduled refresh. Restarting the timer fetches at once (triggeredOnStart)
+  // and counts the next scheduled refresh from there.
+  readonly property bool online: Networking.connectivity === NetworkConnectivity.Full
+  onOnlineChanged: if (online) refreshTimer.restart()
 
   Timer {
     id: refreshTimer
@@ -473,7 +542,10 @@ Panel {
     running: true
     repeat: true
     triggeredOnStart: true
-    onTriggered: root.refresh()
+    onTriggered: {
+      if (root.autoLocation) root.detectLocation()
+      root.refresh()
+    }
   }
 
   IpcHandler {
@@ -604,7 +676,7 @@ Panel {
 
                 QField {
                   id: locationField
-                  width: heroRight.width - panel.g.px(17)
+                  width: heroRight.width - panel.g.px(17) - (root.configuredLocation !== "" && !root.savingLocation ? panel.g.px(17) : 0)
                   enabled: !root.savingLocation
                   placeholderText: "Search city"
                   onTextChanged: if (root.editingLocation && !root.savingLocation) geocodeDebounce.restart()
@@ -625,14 +697,22 @@ Panel {
                   }
                 }
 
-                // Clear back to IP auto-detect. While a committed location is
-                // loading it says so instead.
+                // Back to auto-detecting the place (only when one is saved), or
+                // give the editing up. While a committed location is loading
+                // the box says so instead.
+                QButton {
+                  visible: root.configuredLocation !== "" && !root.savingLocation
+                  icon: Sprites.globe
+                  fixedWidth: panel.g.px(14)
+                  onClicked: root.clearLocation()
+                  QTip { shown: parent.hot; text: "Detect automatically" }
+                }
                 QButton {
                   visible: !root.savingLocation
                   icon: Sprites.cross
                   fixedWidth: panel.g.px(14)
-                  onClicked: root.clearLocation()
-                  QTip { shown: parent.hot; text: "Detect automatically" }
+                  onClicked: root.cancelEditingLocation()
+                  QTip { shown: parent.hot; text: "Cancel" }
                 }
                 PixelText {
                   visible: root.savingLocation

@@ -24,6 +24,11 @@ Panel {
   property bool copyMenuOpen: false
   property bool mullvadPickerOpen: false
   property string mullvadQuery: ""
+  // The connection currently showing its inline rename field, by profile id.
+  property string editingAccountId: ""
+  // The draft lives at panel level so a row rebuilt by an accounts refresh can
+  // put the same text back into its replacement's editor.
+  property string editingDraft: ""
   property int phraseIndex: 0
   readonly property var activePhrases: [
     "Encrypting connections",
@@ -172,6 +177,18 @@ Panel {
     if (peer.Mullvad === true) persistRecentMullvad(mullvadRegionKey(peer))
     tailscale.setExitNode(peer)
     mullvadPickerOpen = false
+  }
+
+  function accountIdExists(id) {
+    for (var i = 0; i < tailscale.accounts.length; i++) {
+      if (String(tailscale.accounts[i].id || "") === String(id || "")) return true
+    }
+    return false
+  }
+
+  function beginAccountRenameAt(index) {
+    var row = accountRepeater ? accountRepeater.itemAt(index) : null
+    if (row && row.beginRename) row.beginRename()
   }
 
   function selectedAccount() {
@@ -336,8 +353,13 @@ Panel {
   onOpenedChanged: if (opened) {
     cursorActive = false
     if (panelFlick) panelFlick.reset()
-    tailscale.refresh()
+    tailscale.refresh(false, true)
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+  } else {
+    // An unfinished rename must not survive the panel: reopening would land on
+    // a surprise input box instead of the list.
+    editingAccountId = ""
+    editingDraft = ""
   }
   onPeerIndexChanged: scrollCursorIntoView()
   onExitNodeIndexChanged: scrollCursorIntoView()
@@ -350,23 +372,33 @@ Panel {
   Service {
     id: tailscale
     settings: root.settings
+    // Closed, the service polls light (no machine list): the card asks for it all.
+    peersWanted: root.opened
   }
 
   Connections {
     target: tailscale
     function onPeersChanged() { root.ensureCursor() }
-    function onAccountsChanged() { root.ensureCursor() }
+    function onAccountsChanged() {
+      root.ensureCursor()
+      // A refresh that removed the connection being renamed closes the editor;
+      // one that kept it lets the rebuilt row restore the draft.
+      if (root.editingAccountId !== "" && !root.accountIdExists(root.editingAccountId)) {
+        root.editingAccountId = ""
+        root.editingDraft = ""
+      }
+    }
     function onAccountsAccessDeniedChanged() { root.ensureCursor() }
   }
 
-  IpcHandler {
+  ShellIpc {
     target: root.ipcTarget
     function open(): void { root.open() }
     function close(): void { root.close() }
     function show(): void { root.open() }
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
-    function refresh(): string { tailscale.refresh(); return "ok" }
+    function refresh(): string { tailscale.refresh(false, true); return "ok" }
     function up(): string { tailscale.loginOrUp(); return "ok" }
     function down(): string { tailscale.down(); return "ok" }
     function toggleTailscale(): string { tailscale.toggleTailscale(); return "ok" }
@@ -389,7 +421,7 @@ Panel {
     iconComponent: Component { Item { } }
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton) tailscale.toggleTailscale()
-      else if (buttonCode === Qt.MiddleButton) tailscale.refresh()
+      else if (buttonCode === Qt.MiddleButton) tailscale.refresh(false, true)
       else root.toggle()
     }
 
@@ -462,7 +494,7 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      blocked: root.copyMenuOpen
+      blocked: root.copyMenuOpen || root.editingAccountId !== ""
       onMoveRequested: function(dx, dy) {
         if (!root.cursorActive) { root.cursorActive = true; return }
         root.moveCursor(dx, dy)
@@ -476,6 +508,7 @@ Panel {
         else if (t === "n" || t === "N") tailscale.copyPeerName(root.selectedPeer())
         else if (t === "d" || t === "D") tailscale.copyPeerDnsName(root.selectedPeer())
         else if (t === "s" || t === "S") root.sendPeerFile(root.selectedPeer())
+        else if ((t === "r" || t === "R") && root.focusSection === "accounts") root.beginAccountRenameAt(root.accountIndex)
       }
 
       // The whole card scrolls when it is taller than the screen allows (the
@@ -591,6 +624,7 @@ Panel {
               }
 
               Repeater {
+                id: accountRepeater
                 model: tailscale.accounts
                 AccountRow {
                   required property var modelData
@@ -645,12 +679,12 @@ Panel {
                     root.activateMullvadRegionCursor()
                   }
                   onKeyPressed: function(event) {
-                    if (event.key === Qt.Key_Down || event.text === "j") {
+                    if (event.key === Qt.Key_Down) {
                       root.moveMullvadRegionCursor(1)
                       event.accepted = true
                       return
                     }
-                    if (event.key === Qt.Key_Up || event.text === "k") {
+                    if (event.key === Qt.Key_Up) {
                       root.moveMullvadRegionCursor(-1)
                       event.accepted = true
                       return
@@ -706,11 +740,19 @@ Panel {
               width: parent.width
               spacing: panel.g.px(2)
 
+              // An empty tailnet is only claimed once a full fetch has answered: before
+              // that the card is still loading (the closed panel polls without peers).
               QEmpty {
-                visible: tailscale.installed && tailscale.active && tailscale.peers.length === 0
+                visible: tailscale.installed && tailscale.active && tailscale.peersLoaded && tailscale.peers.length === 0
                 width: parent.width
                 icon: icons.computer
                 text: "No machines found on this tailnet."
+              }
+              QEmpty {
+                visible: tailscale.installed && tailscale.active && !tailscale.peersLoaded && tailscale.peers.length === 0
+                width: parent.width
+                icon: icons.computer
+                text: "Loading machines…"
               }
 
               Column {
@@ -828,17 +870,102 @@ Panel {
     property int rowIndex: 0
     readonly property bool selectedAccount: account && account.selected === true
     readonly property bool switchingAccount: account && tailscale.switchingAccountId === String(account.id || "")
+    readonly property bool renaming: account && root.editingAccountId === String(account.id || "")
+    readonly property bool renameInFlight: account && tailscale.renamingAccountId === String(account.id || "")
     readonly property string accountText: account ? tailscale.accountLabel(account) : "Account"
 
     hasCursor: root.cursorActive && root.focusSection === "accounts" && root.accountIndex === rowIndex
     current: selectedAccount
     icon: icons.person
     text: accountText
-    // A switch in progress is a word, not a pulse.
-    detail: switchingAccount ? "SWITCHING" : ""
+    // A switch or a rename in progress is a word, not a pulse.
+    detail: switchingAccount ? "SWITCHING" : (renameInFlight ? "RENAMING" : "")
 
     onHovered: root.setAccountCursor(accountRow.rowIndex)
-    onClicked: function(b) { if (b === Qt.LeftButton && accountRow.account) tailscale.switchAccount(accountRow.account.id) }
+    onClicked: function(b) {
+      if (b === Qt.LeftButton && accountRow.account && !accountRow.renaming
+          && tailscale.switchingAccountId === "" && tailscale.renamingAccountId === "")
+        tailscale.switchAccount(accountRow.account.id)
+    }
+
+    // Enter renames, Escape or clicking away leaves the name as it was (the same
+    // contract as the stock row). The field is drawn over the row's name.
+    function beginRename() {
+      if (!account || switchingAccount || renameInFlight) return
+      root.editingAccountId = String(account.id || "")
+      // Seeded with the current label: a field that already shows that text fires
+      // no change, and a rebuilt row would otherwise restore an empty editor.
+      root.editingDraft = accountText
+      renameField.text = accountText
+      renameField.forceActiveFocus()
+      renameField.selectAll()
+    }
+
+    function finishRename(save) {
+      if (!account || !renaming) return
+      var value = renameField.text.trim()
+      root.editingAccountId = ""
+      root.editingDraft = ""
+      keyCatcher.forceActiveFocus()
+      if (save && value !== "" && value !== accountText) tailscale.renameAccount(account.id, value)
+    }
+
+    // A delegate rebuilt by an accounts refresh mid-edit comes back with an empty,
+    // unfocused editor: the panel's draft goes back into it, even when the user
+    // had cleared the field on purpose.
+    Component.onCompleted: {
+      if (!accountRow.renaming) return
+      renameField.text = root.editingDraft
+      Qt.callLater(function() {
+        if (!accountRow.renaming) return
+        renameField.forceActiveFocus()
+        renameField.selectAll()
+      })
+    }
+
+    // The pen: where the cursor is (the pointer's or the keyboard's), and not
+    // while the row is busy or being edited. Its slot is always there, so the
+    // name does not reflow as it comes and goes.
+    Item {
+      width: renameButton.width
+      height: accountRow.height
+      QButton {
+        id: renameButton
+        y: accountRow.g.centre(parent.height, height)
+        visible: (accountRow.hasCursor || accountRow.hot) && !accountRow.renaming
+          && !accountRow.switchingAccount && !accountRow.renameInFlight
+        enabledState: !tailscale.busy
+        icon: icons.pen
+        air: 2
+        readonly property string tipText: "Rename connection"
+        onHovered: function(on) { tipLayer.follow(renameButton, on) }
+        onClicked: accountRow.beginRename()
+      }
+    }
+
+    // The row grows to the field's height while it is edited (the whole card
+    // follows, as in the stock row, whose editor is taller than its label).
+    implicitHeight: renaming ? g.px(14 + 2)
+      : (lines.length + subLines) * g.line + 2 * g.hair
+
+    QField {
+      id: renameField
+      // Not in the trailing strip, where an item declared in a QRow goes.
+      parent: accountRow
+      visible: accountRow.renaming
+      x: accountRow.pad + accountRow.iconSpace
+      y: accountRow.g.centre(accountRow.height, height)
+      width: accountRow.width - x - accountRow.pad - accountRow.trailSpace
+      onAccepted: accountRow.finishRename(true)
+      onTextChanged: if (accountRow.renaming) root.editingDraft = text
+      onFocusedChanged: if (!focused && accountRow.renaming) accountRow.finishRename(false)
+      onKeyPressed: function(event) {
+        if (event.key === Qt.Key_Escape) {
+          accountRow.finishRename(false)
+          event.accepted = true
+        }
+      }
+    }
   }
 
   component PeerRow: QRow {
@@ -867,9 +994,14 @@ Panel {
     text: peerName
     sub: root.addressLine(peerIp, peerDns, columns)
 
-    // The pointer moves the panel cursor; a click on the row does nothing (the
-    // copy button, Enter and the c/n/d/s keys act on it).
+    // The pointer moves the panel cursor; a click on the row opens the copy menu
+    // (as does the copy button, Enter and the c/n/d/s keys act on it).
     onHovered: root.setPeerCursor(peerRow.rowIndex)
+    onClicked: function(b) {
+      if (b !== Qt.LeftButton) return
+      root.setPeerCursor(peerRow.rowIndex)
+      peerRow.openCopyMenu()
+    }
 
     function clampCopyIndex() {
       copyIndex = Math.max(0, Math.min(copyIndex, copyOptions.length - 1))
@@ -925,6 +1057,8 @@ Panel {
           id: copyButton
           icon: icons.copy
           air: 2
+          readonly property string tipText: "Copy to clipboard"
+          onHovered: function(on) { tipLayer.follow(copyButton, on) }
           active: copyPopup.opened
           enabledState: peerRow.peerIp !== "" || peerRow.peerName !== "" || peerRow.peerDns !== "" || peerRow.peerIpv6 !== ""
           onClicked: peerRow.openCopyMenu()
@@ -940,7 +1074,10 @@ Panel {
             y: peerRow.height - actions.y + g.px(1)
             width: g.cells(labelCells + 5) + g.px(3 + 10 + 3) + 2 * g.hair
             padding: 0
-            modal: false
+            // Modal so a click outside closes the menu without passing through to a
+            // machine row underneath and opening its menu again.
+            modal: true
+            dim: false
             focus: true
             enter: null
             exit: null

@@ -30,13 +30,19 @@ trap 'rm -rf "$root" "$b"' EXIT
 cp "$here/shell.qml" "$root/"
 for d in Commons Ui services; do ln -s "$shell/$d" "$root/$d"; done
 mkdir "$b/plugin"
+# What a plain window does not have. A block on several lines goes whole, or its
+# body is left dangling; a block that only starts like one is left alone.
+unpanel=(
+  -e "s/\bPanelWindow \{/Stage { implicitWidth: $W; implicitHeight: $H;/"
+  -e '/^\s*(mask: Region|margins) \{$/,/^\s*\}/d'
+  -e '/^\s*anchors \{$/{N;/top: true/{:a;N;/\n\s*\}$/!ba;d}}'
+  -e '/^\s*(anchors \{ top|WlrLayershell\.|exclusionMode|mask:|screen:)/d'
+  -e '/^\s*margins \{/d'
+)
 for f in "$plug"/*; do
   n=$(basename "$f")
   if [[ $n == *.qml ]] && grep -q "PanelWindow\|WlrLayershell" "$f"; then
-    sed -E \
-      -e "s/\bPanelWindow \{/Stage { implicitWidth: $W; implicitHeight: $H;/" \
-      -e '/^\s*(anchors \{ top|WlrLayershell\.|exclusionMode|mask:|screen:)/d' \
-      -e '/^\s*margins \{/d' \
+    sed -E "${unpanel[@]}" \
       -e 's/"pkill"/"true"/; s/"wl-paste"/"true"/; s#clipboard-history.json#clipboard-history.offscreen.json#' \
       "$f" > "$b/plugin/$n"
   elif [ -d "$f" ] && [ ! -L "$f" ] || [ -L "$f" ] && [ -d "$(readlink -f "$f")" ]; then
@@ -48,8 +54,7 @@ done
 # components/ and friends: the same swap in nested files
 find "$b/plugin" -mindepth 2 -name '*.qml' | while read -r f; do
   if grep -q "PanelWindow\|WlrLayershell" "$f"; then
-    sed -E -i -e "s/\bPanelWindow \{/Stage { implicitWidth: $W; implicitHeight: $H;/" \
-      -e '/^\s*(anchors \{ top|WlrLayershell\.|exclusionMode|mask:|screen:)/d' -e '/^\s*margins \{/d' "$f"
+    sed -E -i "${unpanel[@]}" "$f"
   fi
 done
 # the plugin's Q link resolves to the kit; the kit in the copy has PixelIcon stubbed
@@ -99,10 +104,26 @@ FloatingWindow {
   Item { id: stage; anchors.fill: parent }
 }
 QML
+# the popup kit is a PanelWindow too, and a folder does not see its parent's types
+[ -d "$b/plugin/Q" ] && cp "$b/plugin/Stage.qml" "$b/plugin/Q/Stage.qml"
 if [ -n "${H_EXTRA:-}" ]; then
   sed -E -e "s/\bPanelWindow \{/Stage { implicitWidth: $W; implicitHeight: $H;/" "$H_EXTRA" > "$b/plugin/$(basename "$H_EXTRA")"
 fi
+# A plugin's own init scripts reach the real session by name and by path: the clipboard's
+# runs `pkill -f 'wl-paste ... capture.sh'` (the user's live watcher) and sweeps
+# $XDG_STATE_HOME/omarchy/clipboard-images (the user's images). So the copy gets a pkill that
+# does nothing and a state directory of its own. (4.6 round: found by the clipboard port.)
+# `omarchy-shell` is the same: it finds the live session's socket by itself, whatever the
+# environment, so a plugin that summons the dock (the menu's `apps` route) or toggles anything
+# would act on the user's real desktop. Here it answers nothing. (Found by the menu port,
+# which toggled the real dock's app grid twice.)
+mkdir "$b/bin" "$b/state"
+for stub in pkill omarchy-shell; do
+  printf '#!/bin/sh\nexit 0\n' > "$b/bin/$stub"
+  chmod +x "$b/bin/$stub"
+done
 cd "$root"
 env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=$scale \
+  PATH="$b/bin:$PATH" XDG_STATE_HOME="$b/state" \
   OMARCHY_PATH=${OMARCHY_PATH:-/usr/share/omarchy} H_SRC="file:$b/plugin/$entry" H_STEPS="$steps" H_OUT="$out" \
   timeout -k 2 "${H_TIMEOUT:-25}" quickshell -p . 2>&1 | stdbuf -oL grep --line-buffered -v "INFO\|window masks"

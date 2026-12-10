@@ -63,6 +63,9 @@ Item {
   // killing the entire shell. Hidden panels stay mapped but park off-screen
   // without an exclusion zone; updated by the FileView watcher further down.
   property bool barHidden: false
+  // The session is locked: the host publishes it on the shell it hands a bar.
+  // Widgets that animate on their own (a scrolling title) stand still behind it.
+  readonly property bool sessionLocked: !!(root.shell && root.shell.sessionLocked)
   property string home: Quickshell.env("HOME")
   property string stateHome: home + "/.local/state"
   property string omarchyConfigDir: home + "/.config/omarchy"
@@ -70,23 +73,13 @@ Item {
     position: "top",
     transparent: false,
     centerAnchor: "omarchy.clock",
-    layout: { left: [], center: [], right: [] }
+    layout: { left: [], centerBegin: [], center: [], centerEnd: [], right: [] }
   })
   property var layoutConfig: fallbackBarConfig.layout
   property string centerAnchor: ""
   property bool requestedTransparent: false
   property bool useTransparentForeground: false
   property bool transparent: false
-  property bool centerSectionHovered: false
-  // One bar surface exists per monitor and each reports into this count, so a
-  // pointer crossing from one monitor's bar to another's stays counted however
-  // the enter and leave interleave. A single shared bool would be left false by
-  // whichever event landed last.
-  property int barHoverCount: 0
-  // True while the pointer is over any bar, widgets included.
-  readonly property bool barHovered: barHoverCount > 0
-  property bool centerSectionRevealHeld: false
-  property bool centerHoverRevealSuppressed: false
   property int barConfigSerial: 0
   property string position: "top"
   // The body face, not the system monospace: the bar is laid out in 6 x 12
@@ -155,11 +148,11 @@ Item {
     api.fontFamily = Qt.binding(function() { return root.fontFamily })
     api.position = Qt.binding(function() { return root.position })
     api.vertical = Qt.binding(function() { return root.vertical })
+    api.barHidden = Qt.binding(function() { return root.barHidden })
+    api.sessionLocked = Qt.binding(function() { return root.sessionLocked })
     api.barSize = Qt.binding(function() { return root.barSize })
     api.transparent = Qt.binding(function() { return root.transparent })
     api.foregroundAnimationEnabled = Qt.binding(function() { return root.foregroundAnimationEnabled })
-    api.centerSectionRevealHeld = Qt.binding(function() { return root.centerSectionRevealHeld })
-    api._centerHoverRevealSuppressed = Qt.binding(function() { return root.centerHoverRevealSuppressed })
     root.syncPluginBarApiObjects(api)
   }
 
@@ -288,10 +281,7 @@ Item {
         return String(requestedId || "") === String(moduleName || "")
           ? root.moduleWidgets(moduleName) : []
       },
-      _run: function(command) { root.run(command) },
-      _setCenterHoverRevealSuppressed: function(value) {
-        root.centerHoverRevealSuppressed = !!value
-      }
+      _run: function(command) { root.run(command) }
     })
     if (!api) return null
     root.bindPluginBarApi(api)
@@ -588,17 +578,23 @@ Item {
   // bar host and scriptable config helpers can't drift on entry shape.
   function normalizeLayout(layout) {
     var normalized = Util.normalizeLayout(Util.isPlainObject(layout) ? layout : fallbackBarConfig.layout)
+    // `tray` is carried for the widgets that read the layout; this bar draws
+    // none of it (the pixel tray keeps its icons behind a chevron, with no
+    // drawer to hold a widget).
     return {
-      left:   pinTrayToInner(normalized.left,   "left"),
-      center: pinTrayToInner(normalized.center, "center"),
-      right:  pinTrayToInner(normalized.right,  "right")
+      left:        pinTrayToInner(normalized.left,        "left"),
+      centerBegin: pinTrayToInner(normalized.centerBegin, "centerBegin"),
+      center:      pinTrayToInner(normalized.center,      "center"),
+      centerEnd:   pinTrayToInner(normalized.centerEnd,   "centerEnd"),
+      right:       pinTrayToInner(normalized.right,       "right"),
+      tray:        normalized.tray
     }
   }
 
   // The tray drawer reveals inward (away from the bar edge). Place it at the
-  // section's inner edge: start of the right section, end of the left/center
-  // sections. The drawer's reserved space then sits next to the bar center,
-  // not stranded mid-section.
+  // section's inner edge: start of the right and centerEnd sections, end of
+  // the left, centerBegin and center sections. The drawer's reserved space
+  // then sits next to the bar center, not stranded mid-section.
   function pinTrayToInner(entries, section) {
     return BarModel.pinTrayToInner(entries, section)
   }
@@ -646,23 +642,27 @@ Item {
     return Array.isArray(entries) ? entries : []
   }
 
-  // Tab order for the panels in one bar region. Scoped to a single bar surface
-  // so tabbing walks the bar the open panel belongs to instead of hopping the
-  // panel to another monitor's copy of the same widget.
+  // Tab order for the panels in one bar region, with the three center
+  // sections taken as one. Scoped to a single bar surface so tabbing walks the
+  // bar the open panel belongs to instead of hopping the panel to another
+  // monitor's copy of the same widget.
   function panelNavigationSlots(region, window) {
-    var entries = layoutEntries(region)
+    var regions = BarModel.navigationRegions(region)
     var slots = []
-    for (var i = 0; i < entries.length; i++) {
-      var id = entryId(entries[i])
-      for (var j = 0; j < moduleSlots.length; j++) {
-        var slot = moduleSlots[j]
-        if (!slot || slot.region !== region || slot.moduleName !== id) continue
-        if (window && !sameWindow(slotWindow(slot), window)) continue
-        var item = slot.activeItem
-        if (!item || item.visible !== true || slot.visible !== true || slot.width <= 0 || slot.height <= 0) continue
-        if (typeof item.open !== "function" || typeof item.close !== "function" || item.opened === undefined) continue
-        slots.push(slot)
-        break
+    for (var r = 0; r < regions.length; r++) {
+      var entries = layoutEntries(regions[r])
+      for (var i = 0; i < entries.length; i++) {
+        var id = entryId(entries[i])
+        for (var j = 0; j < moduleSlots.length; j++) {
+          var slot = moduleSlots[j]
+          if (!slot || slot.region !== regions[r] || slot.moduleName !== id) continue
+          if (window && !sameWindow(slotWindow(slot), window)) continue
+          var item = slot.activeItem
+          if (!item || item.visible !== true || slot.visible !== true || slot.width <= 0 || slot.height <= 0) continue
+          if (typeof item.open !== "function" || typeof item.close !== "function" || item.opened === undefined) continue
+          slots.push(slot)
+          break
+        }
       }
     }
     return slots
@@ -848,45 +848,16 @@ Item {
     }
   }
 
-  // Revealing the indicators widens their section, which can slide a neighbour
-  // under a stationary pointer. Collapsing on that un-hover would move it back
-  // out and re-open the peek, so hold until the pointer leaves the bar.
-  function setCenterSectionHovered(hovered) {
-    centerSectionHovered = hovered
-    if (hovered) {
-      centerSectionRevealTimer.stop()
-      centerSectionRevealHeld = true
-    } else {
-      centerSectionRevealTimer.restart()
-    }
-  }
-
-  function setBarHovered(hovered) {
-    barHoverCount = Math.max(0, barHoverCount + (hovered ? 1 : -1))
-    if (barHoverCount === 0) centerSectionRevealTimer.restart()
-  }
-
-  function setCenterHoverRevealSuppressed(value) {
-    centerHoverRevealSuppressed = !!value
-  }
-
-  Timer {
-    id: centerSectionRevealTimer
-    interval: 120
-    // Collapse only. Opening the peek is the center section's own gesture, done
-    // in setCenterSectionHovered, so a timer left pending by a pointer that dipped
-    // off the bar and came back cannot reveal indicators it never pointed at.
-    onTriggered: if (!root.centerSectionHovered && !root.barHovered) root.centerSectionRevealHeld = false
-  }
-
   function run(command) {
     if (!command) return
 
     Util.execDetached(command)
   }
 
-  // A flat zone has no glass to see through: accepted, ignored.
-  function toggleTransparency() { }
+  // A flat zone has no glass to see through: accepted, ignored. (The host asks
+  // for `cycleBackground`; `toggleTransparency` is what the bar called it before.)
+  function cycleBackground() { }
+  function toggleTransparency() { cycleBackground() }
 
   function rawLayoutSection(config, region) {
     if (!Util.isPlainObject(config.bar)) config.bar = {}
@@ -1137,10 +1108,6 @@ Item {
     onFileChanged: barHiddenProbe.running = true
   }
 
-  // The directory watch can permanently stop delivering events after flag
-  // changes land in quick succession, stranding the bar off screen until the
-  // shell restarts. `omarchy-toggle-bar` nudges this after flipping the flag
-  // so the probe re-reads it even when the watch has gone quiet.
   // QUADRILLE_DEBUG_SURFACES=1 only: show a tooltip without a pointer, on the
   // `index`-th click target, to read its first frames in the log (SurfaceProbe).
   IpcHandler {
@@ -1158,7 +1125,15 @@ Item {
     function targets(): string { return String(root.clickTargets ? root.clickTargets.length : 0) }
   }
 
-  IpcHandler {
+  // The directory watch can permanently stop delivering events after flag
+  // changes land in quick succession, stranding the bar off screen until the
+  // shell restarts. `omarchy-toggle-bar` nudges this after flipping the flag
+  // so the probe re-reads it even when the watch has gone quiet.
+  //
+  // A ShellIpc, as stock's is: omarchy-shell reaches it over the shell's own
+  // socket, and the first live copy leads, so a handler registered while its
+  // predecessor is still being torn down (a hot switch of bars) takes over.
+  ShellIpc {
     target: "omarchy.bar"
 
     // Start rather than restart: a probe already in flight was launched by the
@@ -1170,6 +1145,50 @@ Item {
 
   }
 
+  // Hyprland's window list does not follow fullscreen on its own, and each
+  // BarPanel reads it to drop its input under a fullscreen window. Scrolling
+  // layouts change what is fullscreen by moving focus alone, and a special
+  // workspace shown over the active one changes what covers the bar.
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      var name = event ? String(event.name) : ""
+      if (name === "fullscreen" || name === "activewindowv2" || name === "moveworkspacev2") {
+        Hyprland.refreshToplevels()
+        Hyprland.refreshWorkspaces()
+      } else if (name === "activespecial") {
+        Hyprland.refreshMonitors()
+      }
+    }
+  }
+
+  // The screens a fullscreen window covers, by name, as each BarPanel reports
+  // it. The widgets that keep animating hidden (a scrolling title) are told, so
+  // they stand still under it.
+  property var fullscreenScreens: ({})
+  function noteFullscreen(screenName, covered) {
+    var name = String(screenName || "")
+    if (!name || (root.fullscreenScreens[name] === true) === covered) return
+    var next = {}
+    for (var key in root.fullscreenScreens) next[key] = root.fullscreenScreens[key]
+    if (covered) next[name] = true
+    else delete next[name]
+    root.fullscreenScreens = next
+  }
+
+  // Whether every screen's bar is on screen with its widgets in it, where the
+  // layout has any. A bar maps empty and fills as its widgets load, so the
+  // shell's startup cover asks before it fades (shell.desktopReady).
+  function drawn() {
+    var wanted = false
+    var sections = ["left", "centerBegin", "center", "centerEnd", "right"]
+    for (var i = 0; i < sections.length; i++) if (root.layoutEntries(sections[i]).length > 0) wanted = true
+    return panels.instances.every(function(panel) { return panel.presented }) &&
+      (!wanted || moduleSlots.some(function(slot) {
+        return slot && slot.visible && slot.width > 0 && slot.height > 0
+      }))
+  }
+
   // QUADRILLE_ONLY_SCREEN=NAME (a scratch shell only): one bar, on that output.
   readonly property var barScreens: {
     var only = Quickshell.env("QUADRILLE_ONLY_SCREEN")
@@ -1177,6 +1196,7 @@ Item {
   }
 
   Variants {
+    id: panels
     model: root.barScreens
 
     delegate: Component {
@@ -1222,7 +1242,6 @@ Item {
     // reveal has to rebuild them — new surface, re-shaped glyphs, re-uploaded
     // textures — which measures ~150ms against ~20ms to tear down. Parking
     // keeps the surface alive, so showing is only a margin change.
-    visible: !remapGuard.remapping
     exclusionMode: root.barHidden ? ExclusionMode.Ignore : ExclusionMode.Auto
 
     // The pixel grid of THIS window: a virtual pixel is a whole number of its
@@ -1238,56 +1257,201 @@ Item {
     property real centerLeftEdge: width / 2
     property real centerRightEdge: width / 2
 
-    ScreenMoveRemap {
-      id: remapGuard
-      window: barWindow
+    // Whether a real fullscreen window covers this screen, which Hyprland hides
+    // the bar under. A special workspace shown over the active one is checked in
+    // its place: it exposes the bar above the workspace beneath it.
+    readonly property bool underFullscreen: {
+      var monitor = Hyprland.monitorFor(screen)
+      var workspace = monitor ? monitor.activeWorkspace : null
+      var ipc = monitor ? monitor.lastIpcObject : null
+      var special = ipc ? ipc.specialWorkspace : null
+      return !!workspace && !!ipc && BarModel.fullscreenOn(Hyprland.toplevels.values,
+        workspace.id, workspace.hasFullscreen, special ? special.name : null,
+        { x: ipc.x, y: ipc.y, width: screen.width, height: screen.height })
+    }
+    onUnderFullscreenChanged: root.noteFullscreen(screen ? screen.name : "", underFullscreen)
+    Component.onCompleted: root.noteFullscreen(screen ? screen.name : "", underFullscreen)
+    Component.onDestruction: root.noteFullscreen(screen ? screen.name : "", false)
+
+    // A monitor's geometry moves its windows' coordinates with it.
+    Connections {
+      target: barWindow.screen
+      function onGeometryChanged() {
+        Hyprland.refreshMonitors()
+        Hyprland.refreshToplevels()
+      }
     }
 
+    // While this window's widget or bar-move drag is live, the pointer must stay
+    // on the surface: dropping the input region under it would end the gesture
+    // with a synthesized release. sameWindow, not identity: the drag records the
+    // QsWindow interface of the slot's window, which is not this PanelWindow.
+    readonly property bool dragActive: (root.barDragSource !== null && root.sameWindow(root.barDragWindow, barWindow)) ||
+      (root.barMoveActive && root.sameWindow(root.barMoveWindow, barWindow))
+
+    // Under a fullscreen window nothing takes input. Hyprland 0.56 passes the
+    // pointer through a hidden top layer only while it holds the layer below
+    // the fullscreen window, and lifts every layer on the monitor back above
+    // it whenever a window on any other workspace leaves fullscreen, or the
+    // layer remaps. The invisible bar would then take the clicks meant for
+    // the top of the fullscreen window.
+    mask: underFullscreen && !dragActive ? noInputRegion : null
+
+    Region {
+      id: noInputRegion
+    }
+
+    // The surface is the strip and nothing more. Its edge and thickness follow
+    // the bar through `settle`, below: a resize commits the new size with the
+    // last buffer still attached, and Hyprland draws that buffer across the new
+    // size until a frame at it lands, which stretches the strip's contents. So
+    // a resize settles: the contents go away, the surface resizes behind a
+    // plain ground frame, and the contents come back once a frame at the new
+    // size is up. Until its first frame is up the surface follows the bar
+    // directly. (Stock does the same on a clear bar; see Bar.qml of omarchy.bar.)
+    readonly property int thickness: g.barWindow
+    property string surfaceEdge: root.position
+    property int surfaceThickness: thickness
+    readonly property bool surfaceVertical: surfaceEdge === "left" || surfaceEdge === "right"
+
+    // The surface has put up a frame of its own: the startup cover asks (drawn).
+    property bool presented: false
+    // clearing: waiting on a plain frame before resizing. revealing: waiting on
+    // a frame at the new size before showing the contents again.
+    property string settle: ""
+    property int settleFrames: 0
+    // A binding, so the contents are gone in the next frame whatever order the
+    // position and thickness handlers run in.
+    readonly property bool resizeDue: presented && (root.vertical !== surfaceVertical || thickness !== surfaceThickness)
+
+    function holdSurface() {
+      surfaceEdge = root.position
+      surfaceThickness = thickness
+    }
+
+    function finishSettle() {
+      settleWatchdog.stop()
+      holdSurface()
+      settle = ""
+    }
+
+    function requestFrame() {
+      var window = barStrip.Window.window
+      if (window) window.update()
+    }
+
+    // Runs once every binding on the position and thickness has caught up.
+    // Mid-settle, the resize takes whatever is current when it lands. Moving
+    // between opposite edges keeps the size, and with nothing on screen to
+    // stretch, a resize needs no settle either.
+    function follow() {
+      if (!presented || settle !== "") return
+      if (resizeDue && visible && !root.barHidden && !underFullscreen && surfaceThickness > 0 && thickness > 0) {
+        settle = "clearing"
+        settleFrames = 0
+        settleWatchdog.restart()
+        requestFrame()
+      } else {
+        holdSurface()
+      }
+    }
+
+    onThicknessChanged: followLater.restart()
+    Connections {
+      target: root
+      function onPositionChanged() { followLater.restart() }
+      function onBarHiddenChanged() { if (root.barHidden && barWindow.settle !== "") barWindow.finishSettle() }
+    }
+
+    Timer {
+      id: followLater
+      interval: 0
+      onTriggered: barWindow.follow()
+    }
+
+    // Frames stop for a surface Hyprland isn't showing, such as one on an
+    // output that went to sleep mid-settle.
+    Timer {
+      id: settleWatchdog
+      interval: 500
+      onTriggered: if (barWindow.settle !== "") barWindow.finishSettle()
+    }
+
+    Connections {
+      target: !barWindow.presented && barWindow.visible ? barStrip.Window.window : null
+      function onFrameSwapped() {
+        barWindow.holdSurface()
+        barWindow.presented = true
+      }
+    }
+
+    // Counts this window's own presented frames, asking for the next each
+    // time. Two after the contents go, the plain one is up even with a frame
+    // already in flight.
+    Connections {
+      target: barWindow.settle !== "" ? barStrip.Window.window : null
+      function onFrameSwapped() {
+        barWindow.settleFrames++
+        if (barWindow.settle === "clearing") {
+          if (barWindow.settleFrames >= 2) {
+            barWindow.holdSurface()
+            barWindow.settle = "revealing"
+            barWindow.settleFrames = 0
+          }
+        } else if (barWindow.resizeDue) {
+          barWindow.settle = "clearing"
+          barWindow.settleFrames = 0
+          settleWatchdog.restart()
+        } else {
+          var span = barWindow.surfaceVertical ? barWindow.width : barWindow.height
+          if (span === barWindow.surfaceThickness && barWindow.settleFrames >= 1) {
+            barWindow.finishSettle()
+            return
+          }
+        }
+        barWindow.requestFrame()
+      }
+    }
+
+    // Parked by its whole thickness, so none of it stays on screen.
     margins {
-      top: root.barHidden && root.position === "top" ? -barWindow.implicitHeight : 0
-      bottom: root.barHidden && root.position === "bottom" ? -barWindow.implicitHeight : 0
-      left: root.barHidden && root.position === "left" ? -barWindow.implicitWidth : 0
-      right: root.barHidden && root.position === "right" ? -barWindow.implicitWidth : 0
+      top: root.barHidden && barWindow.surfaceEdge === "top" ? -barWindow.surfaceThickness : 0
+      bottom: root.barHidden && barWindow.surfaceEdge === "bottom" ? -barWindow.surfaceThickness : 0
+      left: root.barHidden && barWindow.surfaceEdge === "left" ? -barWindow.surfaceThickness : 0
+      right: root.barHidden && barWindow.surfaceEdge === "right" ? -barWindow.surfaceThickness : 0
     }
 
-    anchors {
-      top: root.position === "top" || root.vertical
-      bottom: root.position === "bottom" || root.vertical
-      left: root.position === "left" || !root.vertical
-      right: root.position === "right" || !root.vertical
-    }
+    anchors { top: barWindow.surfaceEdge === "top" || barWindow.surfaceVertical; bottom: barWindow.surfaceEdge === "bottom" || barWindow.surfaceVertical; left: barWindow.surfaceEdge === "left" || !barWindow.surfaceVertical; right: barWindow.surfaceEdge === "right" || !barWindow.surfaceVertical }
 
-    implicitWidth: root.vertical ? g.barWindow : 0
-    implicitHeight: root.vertical ? 0 : g.barWindow
+    implicitWidth: surfaceVertical ? surfaceThickness : 0
+    implicitHeight: surfaceVertical ? 0 : surfaceThickness
     color: root.transparent ? "transparent" : root.background
     surfaceFormat.opaque: false
     WlrLayershell.namespace: "omarchy-bar"
     WlrLayershell.layer: WlrLayer.Top
 
-    Loader {
+    // What the bar draws: the widgets and the hairline, gone while a resize
+    // settles (the ground behind it is the window's own colour).
+    Item {
+      id: barStrip
       anchors.fill: parent
-      sourceComponent: root.vertical ? verticalBar : horizontalBar
+      opacity: barWindow.settle === "" && !barWindow.resizeDue ? 1 : 0
 
-      // A child of the loader, not a sibling of the sections: an ancestor stays
-      // hovered while the pointer is over a widget, where a sibling would lose
-      // hover to the section the pointer entered.
-      HoverHandler {
-        onHoveredChanged: root.setBarHovered(hovered)
-        // Unplugging a monitor destroys its bar without a leave event, which
-        // would strand this surface's tally and hold the peek open for good.
-        Component.onDestruction: if (hovered) root.setBarHovered(false)
+      Loader {
+        anchors.fill: parent
+        sourceComponent: root.vertical ? verticalBar : horizontalBar
       }
-    }
 
-    // The bar's one hairline, on the edge that faces the desktop: the rule
-    // that says where the zone ends.
-    Rectangle {
-      color: Role.edge
-      antialiasing: false
-      x: root.position === "left" ? barWindow.g.bar - barWindow.g.hair : 0
-      y: root.position === "top" ? barWindow.g.bar - barWindow.g.hair : 0
-      width: root.vertical ? barWindow.g.hair : parent.width
-      height: root.vertical ? parent.height : barWindow.g.hair
+      // The bar's one hairline, on the edge that faces the desktop: the rule
+      // that says where the zone ends.
+      Rectangle {
+        color: Role.edge
+        antialiasing: false
+        x: root.position === "left" ? barWindow.g.bar - barWindow.g.hair : 0
+        y: root.position === "top" ? barWindow.g.bar - barWindow.g.hair : 0
+        width: root.vertical ? barWindow.g.hair : parent.width
+        height: root.vertical ? parent.height : barWindow.g.hair
+      }
     }
 
     PopupWindow {
@@ -1467,6 +1631,7 @@ Item {
   Component { id: mediaSkin; MediaSkin { } }
   Component { id: microphoneSkin; MicrophoneSkin { } }
   Component { id: activeWindowSkin; ActiveWindowSkin { } }
+  Component { id: mv7plusSkin; Mv7plusSkin { } }
   // Popup clones (plugins/quadrille.audio ... : the host's own panels redrawn on
   // the pixel grid) stand in for the stock widget of the same name. They wear
   // its skin, and, like the stock widget, are handed the bar itself rather than
@@ -1497,8 +1662,10 @@ Item {
     }
     return found || id
   }
+  Component { id: elsewhenSkin; ElsewhenSkin { } }
   function skinFor(id) {
     switch (root.stockIdOf(id)) {
+      case "omarchy.elsewhen": return elsewhenSkin
       case "omarchy.clock": return clockSkin
       case "omarchy.keyboard-layout": return keyboardSkin
       case "omarchy.network": return networkSkin
@@ -1512,6 +1679,7 @@ Item {
       case "omarchy.media": return mediaSkin
       case "omarchy.microphone": return microphoneSkin
       case "omarchy.active-window": return activeWindowSkin
+      case "omarchy.mv7plus": return mv7plusSkin
       default: return null
     }
   }
@@ -1641,13 +1809,20 @@ Item {
   component LeftModules: ModuleList {
     entries: root.layoutEntries("left")
     region: "left"
+    fixedEdge: "start"
   }
 
   component RightModules: ModuleList {
     entries: root.layoutEntries("right")
     region: "right"
+    fixedEdge: "end"
   }
 
+  // The middle of the bar. The stock bar centers the whole center section as
+  // one box; here `bar.centerAnchor` still says which widget sits on the exact
+  // middle, the center widgets flank it, and centerBegin and centerEnd hang off
+  // the two outer edges of that group, so a widget put in either (`omarchy bar
+  // move --section centerEnd`) never moves the anchor.
   component CenterModules: Item {
     id: centerRoot
 
@@ -1667,11 +1842,13 @@ Item {
       Item {
         anchors.fill: parent
 
-        CenterGestureArea { anchors.fill: parent }
+        // Where the center group (the anchored clock and what flanks it, else
+        // the block) starts and ends. centerBegin and centerEnd hang off these,
+        // so the clock stays where it is however much they hold.
+        readonly property real groupLeft: centerRoot.hasAnchor ? (beforeList.width > 0 ? beforeList.x : centerAnchorModule.x) : blockList.x
+        readonly property real groupRight: centerRoot.hasAnchor ? (afterList.width > 0 ? afterList.x + afterList.width : centerAnchorModule.x + centerAnchorModule.width) : blockList.x + blockList.width
 
-        HoverHandler {
-          onHoveredChanged: root.setCenterSectionHovered(hovered)
-        }
+        CenterGestureArea { anchors.fill: parent }
 
         ModuleList {
           id: blockList
@@ -1687,6 +1864,7 @@ Item {
           visible: centerRoot.hasAnchor
           entries: root.entriesBefore(centerRoot.entries, root.centerAnchor)
           region: "center"
+          fixedEdge: "end"
           anchors.right: centerAnchorModule.left
           anchors.top: centerAnchorModule.top
         }
@@ -1705,20 +1883,39 @@ Item {
           visible: centerRoot.hasAnchor
           entries: root.entriesAfter(centerRoot.entries, root.centerAnchor)
           region: "center"
+          fixedEdge: "start"
           anchors.left: centerAnchorModule.right
           anchors.top: centerAnchorModule.top
+        }
+
+        ModuleList {
+          id: beginList
+          entries: root.layoutEntries("centerBegin")
+          region: "centerBegin"
+          fixedEdge: "end"
+          x: groupLeft - width
+          y: 0
+        }
+
+        ModuleList {
+          id: endList
+          entries: root.layoutEntries("centerEnd")
+          region: "centerEnd"
+          fixedEdge: "start"
+          x: groupRight
+          y: 0
         }
 
         Binding {
           target: centerRoot.QsWindow.window
           property: "centerLeftEdge"
-          value: centerRoot.hasAnchor ? (beforeList.width > 0 ? beforeList.x : centerAnchorModule.x) : blockList.x
+          value: beginList.width > 0 ? beginList.x : groupLeft
           restoreMode: Binding.RestoreNone
         }
         Binding {
           target: centerRoot.QsWindow.window
           property: "centerRightEdge"
-          value: centerRoot.hasAnchor ? (afterList.width > 0 ? afterList.x + afterList.width : centerAnchorModule.x + centerAnchorModule.width) : blockList.x + blockList.width
+          value: endList.width > 0 ? endList.x + endList.width : groupRight
           restoreMode: Binding.RestoreNone
         }
       }
@@ -1730,13 +1927,14 @@ Item {
       Item {
         anchors.fill: parent
 
+        // The same two edges as the horizontal bar's, down the bar.
+        readonly property real groupTop: centerRoot.hasAnchor ? (beforeList.height > 0 ? beforeList.y : centerAnchorModule.y) : blockList.y
+        readonly property real groupBottom: centerRoot.hasAnchor ? (afterList.height > 0 ? afterList.y + afterList.height : centerAnchorModule.y + centerAnchorModule.height) : blockList.y + blockList.height
+
         CenterGestureArea { anchors.fill: parent }
 
-        HoverHandler {
-          onHoveredChanged: root.setCenterSectionHovered(hovered)
-        }
-
         ModuleList {
+          id: blockList
           visible: !centerRoot.hasAnchor
           entries: centerRoot.entries
           region: "center"
@@ -1744,9 +1942,11 @@ Item {
         }
 
         ModuleList {
+          id: beforeList
           visible: centerRoot.hasAnchor
           entries: root.entriesBefore(centerRoot.entries, root.centerAnchor)
           region: "center"
+          fixedEdge: "end"
           anchors.bottom: centerAnchorModule.top
           anchors.horizontalCenter: centerAnchorModule.horizontalCenter
         }
@@ -1760,11 +1960,29 @@ Item {
         }
 
         ModuleList {
+          id: afterList
           visible: centerRoot.hasAnchor
           entries: root.entriesAfter(centerRoot.entries, root.centerAnchor)
           region: "center"
+          fixedEdge: "start"
           anchors.top: centerAnchorModule.bottom
           anchors.horizontalCenter: centerAnchorModule.horizontalCenter
+        }
+
+        ModuleList {
+          entries: root.layoutEntries("centerBegin")
+          region: "centerBegin"
+          fixedEdge: "end"
+          y: groupTop - height
+          anchors.horizontalCenter: parent.horizontalCenter
+        }
+
+        ModuleList {
+          entries: root.layoutEntries("centerEnd")
+          region: "centerEnd"
+          fixedEdge: "start"
+          y: groupBottom
+          anchors.horizontalCenter: parent.horizontalCenter
         }
       }
     }
@@ -1857,6 +2075,10 @@ Item {
 
     property var entries: []
     property string region: ""
+    // The edge of its slots that stays put when one grows ("start" is the left or top,
+    // "end" the right or bottom, "center" a list that grows both ways), which the hidden
+    // indicators read to decide which side they reveal on.
+    property string fixedEdge: "center"
     // The most the list may take, and what of it the non-elastic slots already do:
     // the rest is the room the elastic ones (the tray, a title) share.
     property real maxWidth: 1e9
@@ -1896,6 +2118,7 @@ Item {
             required property var modelData
             entry: modelData
             region: moduleListRoot.region
+            fixedEdge: moduleListRoot.fixedEdge
             room: Math.max(0, moduleListRoot.maxWidth - moduleListRoot.fixedWidth)
           }
         }
@@ -1915,6 +2138,7 @@ Item {
             required property var modelData
             entry: modelData
             region: moduleListRoot.region
+            fixedEdge: moduleListRoot.fixedEdge
           }
         }
       }
@@ -1930,6 +2154,9 @@ Item {
 
     required property var entry
     property string region: ""
+    // See ModuleList.fixedEdge. Handed on to a widget that declares it (the indicators).
+    property string fixedEdge: "center"
+    readonly property bool inTraySection: region === "tray"
     readonly property string moduleName: root.entryId(entry)
     readonly property var moduleSettings: root.entrySettings(entry)
     readonly property string customType: root.customModuleType(entry)
@@ -1972,6 +2199,8 @@ Item {
       return componentLoader.item
     }
     readonly property bool hovered: moduleHover.hovered
+    // A fullscreen window covers this widget's bar surface.
+    readonly property bool underFullscreen: root.fullscreenScreens[root.slotScreenName(slot)] === true
     readonly property bool dragSource: root.barDragSource === slot
     readonly property bool panelOpen: root.activePopout === slot.activeItem
     // Modules bigger than the mark they want (a text label in a padded slot,
@@ -2082,7 +2311,9 @@ Item {
       acceptedButtons: Qt.LeftButton
       enabled: slot.visible && slot.width > 0 && slot.height > 0
       propagateComposedEvents: true
-      cursorShape: root.moduleClickTargetAt(slot, mouseX, mouseY) ? Qt.PointingHandCursor : Qt.ArrowCursor
+      // Only the hovered slot needs the hit test; the hover handler's point is
+      // the pointer's, where this area's own mouseX stays at its last event.
+      cursorShape: moduleHover.hovered && root.moduleClickTargetAt(slot, moduleHover.point.position.x, moduleHover.point.position.y) ? Qt.PointingHandCursor : Qt.ArrowCursor
       // Do not assign drag.target here: ModuleSlot is owned by Row/Column
       // positioners, and mutating slot.x/slot.y can leave stale offsets that
       // make neighboring modules overlap after a small aborted drag.
@@ -2164,6 +2395,8 @@ Item {
 
     onActiveItemChanged: Qt.callLater(injectProps)
     onModuleSettingsChanged: injectProps()
+    onUnderFullscreenChanged: injectProps()
+    onFixedEdgeChanged: injectProps()
 
     function injectProps() {
       var target = activeItem
@@ -2172,6 +2405,12 @@ Item {
         ? root : root.pluginBarApiFor(pluginApiId, moduleName, registered)
       if ("moduleName" in target) target.moduleName = moduleName
       if ("settings" in target) target.settings = moduleSettings
+      if ("fixedEdge" in target) target.fixedEdge = fixedEdge
+      if ("inTraySection" in target) target.inTraySection = inTraySection
+      // The stock widgets that animate by themselves ask (BarWidget); a third
+      // party's only if it says it can cope (`acceptsUnderFullscreen`).
+      if ("underFullscreen" in target && ((registered && firstParty) || target.acceptsUnderFullscreen === true))
+        target.underFullscreen = underFullscreen
     }
 
     Component {

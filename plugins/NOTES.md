@@ -164,7 +164,7 @@ plugins/
   quadrille.bar/            kind bar      the bar
     Q/                      the kit (a QML module: Px Role Sprites PixelText ...)
     skins/                  QMenu, QWorkspaces (replace) and Audio/Network/... Skin (overlay)
-    Bar.qml  BarModel.js    stock Bar.qml, cloned and restyled; BarModel.js verbatim
+    Bar.qml  BarModel.js    stock Bar.qml, cloned and restyled; BarModel.js stock's, plus the six sections
   quadrille.osd/            kind panel    OSD clone
   quadrille.notifications/  kind service  notification daemon clone, card redrawn
   quadrille.menu/           kind menu     Omarchy menu clone
@@ -244,8 +244,8 @@ close, the card's properties and signals) and change only what is drawn.
 
 * `quadrille.osd`: a hairline card, a 7 x 7 icon at 2x (every pixel 2 vpx), a
   20-cell gauge, a 4-cell readout that does not jitter.
-* `quadrille.notifications`: `Service.qml` verbatim; `components/NotificationCard.qml`
-  replaced. Muted capitals app, ink summary, muted body wrapped on whole cells,
+* `quadrille.notifications`: `Service.qml` stock's logic, with its own smaller keyboard
+  mode; `components/NotificationCard.qml` replaced. Muted capitals app, ink summary, muted body wrapped on whole cells,
   alarm hairline and lamp when critical, raised face under the cursor, app icons
   nearest-neighbour. No more Liberation Sans.
 * `quadrille.menu`: body face on whole cells so labels are no longer cut to
@@ -449,9 +449,9 @@ fixed, the hang was not reproduced.)
 multiples of 2 px at scale 1 and 3 px at 1.666667, at most 7 colours a section):
 the whole bar is now pixel-exact, with no stock glyph left in it. New this round:
 
-* `skins/QIndicators.qml` replaces `omarchy.indicators`: dictation, screen
-  recording, reminder, night light, DND, stay-awake as 7 x 7 sprites (lit in a
-  tone, faint when off, unlit ones revealed with the centre hover). Same sources
+* `skins/QIndicators.qml` replaces `omarchy.indicators`: passwordless sudo, screen
+  recording, remote session, reminder, night light, DND, stay-awake as 7 x 7 sprites (lit in a
+  tone, faint when off; unlit ones revealed by hovering where they would grow, as stock 4.6 does). Same sources
   and `omarchy.indicators refresh` IPC as the stock widget.
 * Skins over the stock widgets: `WeatherSkin` (a sprite per condition, from the
   panel's own `label` glyph, and the temperature as text), `UpdateSkin`,
@@ -1161,3 +1161,162 @@ crisp.py, and each module's PNG check from `plugins/tools/aperture/`), and per m
 `node plugins/tools/aperture/<module>-test.js`; `plugins/tools/aperture/element.py`
 renders one module alone. The physical model, the live overlay, event-driven redraw and
 the Settle first-frame gate are unchanged.
+
+## Omarchy 4.5: what the update moved under the clones (found 2026-11-06)
+
+Going from 4.0.6 to 4.5.0 broke nothing at load: all 103 QML files still compiled.
+What broke was behaviour, so a clean log proves little here.
+
+To audit the next one, keep the previous package and compare stock with itself:
+extract it from `/var/cache/pacman/pkg`, `diff -ru` its `shell/plugins/<x>` against
+`/usr/share/omarchy/shell/plugins/<x>`, and carry a stock change over with
+`git merge-file -p --diff3 clone old-stock new-stock`, which keeps ours. List the IPC
+functions stock declares and the clones do not, and read `default/hypr/bindings/` and
+`default/omarchy/omarchy-menu.jsonc` for what calls them.
+
+* **Workspaces come in a block of ten per monitor.** The external monitor runs 21-30,
+  shown as 1-10 (`default/hypr/monitor-workspaces.lua`), so a list of ids 1-10 lit no
+  tab there. `QWorkspaces` now follows the block. It keeps its number on the shown tab
+  where stock draws a layout glyph, a Nerd Font vector.
+* **`Hyprland.refreshMonitors()` is now routine.** Stock's `Workspaces.qml` calls it on
+  every switch and `OverlayWindow` on every open, and each call hands out new monitor
+  objects. Anything that does real work on a change of them must key on the values:
+  `quadrille.background` holds the fields a drawing reads as a string, which notifies
+  only when it differs. Replanning APERTURE blocks the shell for about 2.4 s, and
+  `omarchy-shell` now gives up after 2 s and reports "not responding".
+* **The theme picker finds its own rows.** The menu summons `omarchy.image-picker` with
+  `{"source":"themes"}`; a clone that ignores it opens an empty grid.
+* **`Commons.Color.imagePicker.scrim` is gone.** `Commons.Color.composed()` reads it, and
+  undefined gave a dither of density 0, no dim at all. (4.6 round: the themes no longer state
+  `[image-picker] scrim`; the picker falls back to the theme background at 0.5.)
+* **Menu rows gained `disabled:`** (installed software: listed, ticked, not selectable),
+  and providers gained `languages` and `kernels`. Rows are muted rather than stock's
+  0.4 opacity, which would break the role steps.
+* **A background plugin reports `ready`,** and the startup cover waits on it for up to
+  10 s. `base` is empty while the graticule draws, so `ready` must count that picture.
+* **A plain `IpcHandler` still works.** `ShellIpc` only adds a faster route, and
+  `{ ipc = ... }` keys fall back to `omarchy-shell` when the service is a clone. A
+  function that does not exist fails silently, which is how `SUPER + comma` died.
+* **Services survive `rescanPlugins`.** An edit to a running service, the background
+  included, needs `omarchy-restart-shell` before it can be measured.
+
+* **A Repeater row must not hold a PwNode.** PipeWire deletes nodes outright, and Qt
+  dereferences a QObject row without a null check, which segfaults the shell. The audio
+  panel's rows are `{ id, name }` and each delegate resolves its node with `nodeFor()`.
+  The stream labels read `audioStreams`, since the rows no longer carry the properties.
+* **`omarchy-bar` finds a widget by its exact id,** so the menu's clock and battery rows
+  found nothing with `quadrille.clock` on the bar. `quadrille.menu` swaps the id in a
+  row's `action` and guards for the clone the bar holds right now, read from
+  `shell.json` and each manifest's `clonedFrom`, so `stock.sh` needs nothing.
+* **`hyprctl keyword` is refused under the Lua config.** Stock's monitor panel moved to
+  `hyprctl eval 'hl.monitor({ ... })'`, and so has the clone.
+* **`omarchy-system-{logout,reboot,shutdown}` became `omarchy-system <action>`.** The
+  Rust power panel called the old names; `omarchy-system-lock` stayed.
+* **The bar has five sections and `tray`.** `centerBegin` and `centerEnd` hang off the
+  outer edges of the center group, so `centerAnchor` keeps working. `underFullscreen`
+  empties the bar's input region: Hyprland can lift a hidden layer back above a
+  fullscreen window, and the invisible bar then takes clicks meant for that window.
+* **The notification keyboard mode is smaller than stock's.** These cards draw no
+  buttons, so there are no number keys and `SUPER + comma` never asks. The cards are one
+  column rather than decks, so the selection is a row index that follows its card.
+
+Not ported from stock:
+
+* The `tray` section. `QTray` has a chevron popup and no drawer, so a widget moved there
+  (`omarchy bar move --section tray`) is carried in the layout and drawn nowhere.
+* Notification action buttons, and stock's limits on them.
+* `omarchy bar background`, which does nothing on this bar.
+* Smaller changes the audit saw and left: the clock's `WallClock`, weather's geolocation,
+  the network panel's captive portal, the agents panel's marks, Tailscale search,
+  `OverlayWindow`, virtual microphone sources, and the keyboard skin's `inputLabel`.
+  (4.6 round: the clock, weather, captive portal and agents marks are ported now; Tailscale
+  search, `OverlayWindow`, virtual microphone sources and `inputLabel` still are not.)
+
+## Omarchy 4.6: what the update moved under the clones (found 2026-12-10)
+
+Going from 4.5.0 to 4.6.1 broke two clones at load, and the audit found that the 4.5 round
+above had not carried every clone to 4.5. The method, the per-slice reports and the checks that
+remain for the real session are in `docs/omarchy-4.6-update.md`.
+
+* **`Ui/ScreenMoveRemap` is gone,** and stock's bar, background and dock dropped their guards.
+  `quadrille.bar` and `quadrille.background` used it, did not compile, and the shell fell back
+  to the stock bar with one line in the log (`bar option quadrille.bar failed to load, falling
+  back to omarchy.bar`). Nothing else failed to compile. Dropped, as stock did: if a docked
+  monitor leaves the bar at the old offset, that is where to look.
+* **Several clones were still at the 4.0 engine,** not 4.5's: the notifications service, the menu
+  logic, and the network, tailscale, power, weather, clock and agents panels, and the lock
+  service. A three-way merge against 4.5 was useless for them (26 conflicts in
+  `notifications/Service.qml`). They were carried to 4.6 by hand: stock's logic whole, the
+  clone's drawing kept. The notification clone is still a fork of the 4.0 engine (`popupModel`,
+  one file per popup, `NotificationLogic.js`) with 4.6's behaviour ported in; rebasing it onto
+  stock's decks and `Store.js` would be its own piece of work. Do the audit with
+  `git merge-file` only where the clone's base really is the older stock.
+* **The indicator peek is gone.** `bar.centerSectionRevealHeld`, `centerHoverRevealSuppressed`,
+  `setCenterHoverRevealSuppressed`, `barHovered` and `setBarHovered` no longer exist on the bar
+  or the plugin bar API, and reading one gives `undefined`. The hidden indicators reveal when the
+  pointer is on the stretch where they would grow (or on one of them), held 120 ms. A bar module
+  list now says which edge of its slots stays put (`fixedEdge`: left list and after-the-anchor
+  "start", right list and before-the-anchor "end"), and the slot hands it, and `inTraySection`,
+  to a widget that declares them.
+* **The bar answers the shell.** The plugin bar API gained `barHidden` and `sessionLocked`, and the
+  shell asks the bar for `desktopReady` (`drawn()` here) before its startup cover lifts.
+  `omarchy.bar` is a `ShellIpc`. The clone still ignores `background` and `transparent`:
+  stock's default went from "opaque" to "none" and cannot clear this bar.
+* **The background service has a wider contract.** `BackgroundIntro` and `BackgroundSwitch`
+  (a theme or background change sequenced around an intro) and the lock service read
+  `suspended`, `ready`, `displayedBackground`, `currentBackground`, `setBackground(path, false)`,
+  `nativeSizes[path].signature`, `stillCacheEntry` and `stillPending`. While a panel draws the
+  graticule `stillCacheEntry` is null and `stillPending` false on purpose: nothing is decoded
+  there, and claiming a shared decode would make the lock skip its own preload and open on a
+  black frame. A double click on the desktop summons `omarchy.image-picker` with
+  `{"source":"backgrounds"}`; the picker had only `themes` and opened an empty grid.
+* **The screensaver is followed by activity, and `omarchy-system-lock` stops it by binary path.**
+  Stock 4.6 no longer stops whatever holds the `org.omarchy.screensaver` namespace, which is
+  how `quadrille-screensaver` was stopped. `quadrille.idle` launches
+  `quadrille-screensaver-launch || omarchy-launch-screensaver`, stops both, and now stops ours
+  whenever `shell.sessionLocked` turns true, so a lock from a closed lid or the keybinding
+  leaves nothing behind the lock screen. `omarchy-screensaver` the command is gone from `bin/`.
+* **A harness that runs a plugin runs its scripts.** The clipboard clone's init runs
+  `pkill -f 'wl-paste ... capture.sh'` and sweeps `$XDG_STATE_HOME/omarchy/clipboard-images`;
+  the menu's `apps` route runs `omarchy-shell omarchy.dock apps`, a toggle, and
+  `omarchy-shell` finds the live session's socket whatever the environment says. Both reached the
+  real session in this round (the second toggled the dock's app grid twice). `plugins/tools/
+  offscreen/run.sh` now puts a do-nothing `pkill` and `omarchy-shell` first on `PATH` and gives
+  the run its own `XDG_STATE_HOME`. A plugin that calls them by absolute path still gets through.
+* **Themes lost two things.** `[image-picker] scrim` and `icons.theme`: stock dropped the scrim in
+  4.5 and 4.6 reads no `icons.theme` (`omarchy-theme-set-gnome` forces Adwaita), so
+  `tools/gen_themes.py` no longer writes them. `Commons.Color` now resolves every key from the
+  one `colors.toml` and has `warning` (from `yellow`) and optional `splash_*`, which fall back to
+  the theme's own foreground, background and accent.
+* **Stock changed the data the panels read.** Audio resolves the volume sink on node and link
+  changes instead of polling, and lists only devices `omarchy-audio-sink-availability` reports;
+  bluetooth acts through `omarchy-bluetooth ACTION -- ADDRESS`; weather detects the country at
+  geo.omarchy.org and sends the user agent Open-Meteo wants (without it, a 403); network
+  signs into a captive portal (`checkConnectivity`, `openCaptivePortal`) and drives Wi-Fi through
+  `omarchy-network-wifi`; the monitor panel's DISPLAYS on/off list and mood name went away with
+  stock's, and brightness is per display; power has a charge limit, battery health and a 24 h chart;
+  the agents panel has a SPEND group (Fireworks reports `spend`, not `balance`) and one line per
+  account; the clipboard history is a private file with `persist.sh` and `sweep.sh`.
+* **The new tools find this class of break.** `plugins/tools/load-check/run.sh` compiles every QML
+  file against the installed stock (the only thing that fails loudly on a missing type);
+  `plugins/tools/stock-audit/stock_audit.py report OLD NEW` compares two cached packages: stock
+  files that changed, the three-way merge's conflicts per clone file, IPC functions stock gained
+  that a clone lacks, removed `omarchy-*` commands, and shared API stock dropped that a clone still
+  names. Keep the previous package in `/var/cache/pacman/pkg` before updating.
+
+Not ported from stock in 4.6:
+
+* The Quake-console fill, edge mist, wallpaper-sampled text colour and the theme-cover handshake
+  of the bar (the clone is opaque), the tray drawer's drop highlight, and `noteWidgetsMoved`.
+* Translated rows and labels everywhere (the baked face draws boxes for CJK and Arabic), right-to-left
+  arrows, input-method text in the menu's filter, and the menu's Nerd Font icon centring.
+* The agents panel's add and sign-in flows, local models, delete, default star, launch buttons,
+  drag reorder, rename and rotating summary; Tailscale peer search; the clipboard's buttons and
+  scrolling preview; the picker's carousel scrub; a shake on a wrong lock password; the menu's
+  Suspend guard (`omarchy-sleep-disabled`) and Reboot to BIOS in the Rust power panel.
+* Bluetooth's stationary-pointer hover dedupe (`QRow.hovered()` carries no pointer position).
+
+Needs a look on the real session (nothing here can run offscreen): the startup cover and a theme
+switch with and without an intro; a monitor docked and undocked; a double click on the desktop;
+idle, then the screensaver, then lock; each `quadrille-*` theme applied once (the splash colours
+now come from `colors.toml`); `quadrille.lock` only through `plugins/tools/lock-nested-test.sh`.

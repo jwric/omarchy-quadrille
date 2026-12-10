@@ -126,6 +126,17 @@ function isEphemeralApp(appName) {
   return name === "notify-send" || name === "omarchy-action"
 }
 
+// Why a notification stays off the screen, or "" when it shows: "silenced"
+// (Do Not Disturb) or "fullscreen" (a real fullscreen window on the output in
+// use, which a card would pull out of direct scanout). What bypasses Do Not
+// Disturb bypasses both. Stock also lets a verification code through; these
+// cards do not look for codes.
+function quietReason(notification, criticalUrgency, doNotDisturb, fullscreen) {
+  if (!doNotDisturb && !fullscreen) return ""
+  if (shouldBypassDnd(notification, criticalUrgency)) return ""
+  return doNotDisturb ? "silenced" : "fullscreen"
+}
+
 function stringHint(hints, name) {
   try {
     if (hints) {
@@ -139,6 +150,24 @@ function stringHint(hints, name) {
 
 function glyphFromHints(hints) {
   return stringHint(hints, "omarchy-glyph")
+}
+
+// omarchy-notification-send --sticky: news you would come back for (an agent
+// ready) waits for a click like a critical one, in its own urgency's colours.
+// Only a real boolean or 1 counts: the string "false" is not a yes.
+function stickyFromHints(hints) {
+  try {
+    var value = hints ? hints["omarchy-sticky"] : undefined
+    return value === true || value === 1
+  } catch (e) {
+    return false
+  }
+}
+
+// A terminal relaying a notification owns a window, and its pid says which.
+function senderPidFromHints(hints) {
+  var pid = Number(stringHint(hints, "sender-pid"))
+  return isFinite(pid) && pid > 0 ? Math.floor(pid) : 0
 }
 
 // The click action: a JSON argv string from omarchy-notification-send
@@ -195,6 +224,8 @@ function snapshotOf(notification, timestamp) {
     image: n.image || "",
     glyph: glyphFromHints(n.hints),
     execArgv: execArgvFromHints(n.hints),
+    sticky: stickyFromHints(n.hints),
+    senderPid: senderPidFromHints(n.hints),
     urgency: n.urgency,
     expireTimeout: expireTimeout,
     timestamp: timestamp === undefined ? Date.now() : timestamp
@@ -203,7 +234,7 @@ function snapshotOf(notification, timestamp) {
 
 // Everything the popup card draws, and therefore everything an in-place
 // update has to write through to the row and its file.
-var POPUP_ROLES = ["app", "appIcon", "summary", "body", "image", "glyph", "execArgv", "urgency", "expireTimeout"]
+var POPUP_ROLES = ["app", "appIcon", "summary", "body", "image", "glyph", "execArgv", "sticky", "senderPid", "urgency", "expireTimeout"]
 
 function popupRoles() {
   return POPUP_ROLES
@@ -246,6 +277,8 @@ function historyEntry(value, normalUrgency) {
     image: e.image || "",
     glyph: e.glyph || "",
     execArgv: e.execArgv || "",
+    sticky: e.sticky === true,
+    senderPid: Number(e.senderPid) > 0 ? Math.floor(Number(e.senderPid)) : 0,
     urgency: typeof e.urgency === "number" ? e.urgency : normalUrgency,
     expireTimeout: 0,
     timestamp: e.timestamp || 0
@@ -446,6 +479,68 @@ function historyRows(raw, liveRows, normalUrgency, limit) {
   return out.slice(0, max)
 }
 
+// ---------------------------------------------------- repeats and raising
+
+// The same message from the same sender under a new id. A web app open in
+// several tabs (HEY, Gmail, Calendar) fires one notification per tab for a
+// single reminder, all in the same moment: that is one card, not a stack of
+// identical ones. The click target counts, as every screenshot toast shares
+// its text but opens a different file; the image does not, since Chromium
+// hands each copy its own temporary file. Past the window the same words are a
+// second message ("ok", an hour later), not a copy. Timestamps are in ms.
+var DUPLICATE_ROLES = ["app", "summary", "body", "execArgv"]
+var DUPLICATE_WINDOW = 2000
+
+function isDuplicate(row, shown) {
+  if (!row || !shown) return false
+  if (Math.abs(Number(row.timestamp) - Number(shown.timestamp)) > DUPLICATE_WINDOW) return false
+  for (var i = 0; i < DUPLICATE_ROLES.length; i++)
+    if (row[DUPLICATE_ROLES[i]] !== shown[DUPLICATE_ROLES[i]]) return false
+  return true
+}
+
+// What a sender offers beyond the click: its own libnotify actions, in the
+// order it listed them, less "default" (the click already runs that) and the
+// bare Settings link. Each is { id, text }, bounded as stock bounds them.
+var MAX_ACTIONS = 16
+var MAX_ACTION_ID = 256
+var MAX_ACTION_LABEL = 256
+
+function senderActions(actions) {
+  var out = []
+  if (!actions) return out
+  for (var i = 0; i < Math.min(actions.length, MAX_ACTIONS); i++) {
+    var a = actions[i] || {}
+    var identifier = String(a.identifier || "")
+    if (!identifier || identifier.length > MAX_ACTION_ID || identifier === "default") continue
+    var label = String(a.text || identifier).slice(0, MAX_ACTION_LABEL)
+    if (/^settings$/i.test(label) || /^settings$/i.test(identifier)) continue
+    out.push({ id: identifier, text: label })
+  }
+  return out
+}
+
+// The sender answers an action by raising its window, which Hyprland only
+// marks urgent: the click that asked for it landed here, so the sender has no
+// input of its own to show. A window of the sender's going urgent right after
+// is the click's answer. By pid when the sender gave one, else by name: the
+// app's name and the window's class agree once cut down to letters and digits
+// ("Telegram Desktop" and org.telegram.desktop), and neither is shorter than
+// four characters, or a class like "ide" would match every app with those
+// letters in it.
+function squash(text) {
+  return String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, "")
+}
+
+function windowMatchesSender(win, sender) {
+  if (!win || !sender) return false
+  var pid = Number(sender.pid || 0)
+  if (pid > 0 && Number(win.pid) === pid) return true
+  var app = squash(sender.app), cls = squash(win.wmClass)
+  if (app.length < 4 || cls.length < 4) return false
+  return cls.indexOf(app) >= 0 || app.indexOf(cls) >= 0
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     isChromiumDerived: isChromiumDerived,
@@ -454,6 +549,12 @@ if (typeof module !== "undefined") {
     summaryStartsWithGlyph: summaryStartsWithGlyph,
     shouldBypassDnd: shouldBypassDnd,
     isEphemeralApp: isEphemeralApp,
+    quietReason: quietReason,
+    stickyFromHints: stickyFromHints,
+    senderPidFromHints: senderPidFromHints,
+    isDuplicate: isDuplicate,
+    senderActions: senderActions,
+    windowMatchesSender: windowMatchesSender,
     stringHint: stringHint,
     glyphFromHints: glyphFromHints,
     execArgvFromHints: execArgvFromHints,

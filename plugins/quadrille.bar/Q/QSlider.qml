@@ -106,7 +106,16 @@ Item {
       root.released(root.liveValue)
       root.liveValue = root.value
     }
+    // The press was taken away (a grab by another item): the drag is over and
+    // the value is the bar's again.
+    onCanceled: {
+      if (!root.dragging) return
+      root.dragging = false
+      root.liveValue = root.value
+    }
     onWheel: function(wheel) {
+      // A sideways scroll has no y: it is not a step down.
+      if (wheel.angleDelta.y === 0) return
       var delta = wheel.angleDelta.y > 0 ? root.step : -root.step
       var next = Math.max(root.minimum, Math.min(root.maximum, root.liveValue + delta))
       if (root.integer) next = Math.round(next)

@@ -5,6 +5,7 @@ GenericName=Terminal
 Comment=foot with Departure Mono on whole pixels for the focused monitor (omarchy-quadrille)
 Exec=quadrille-foot
 Icon=foot
+X-Omarchy-Titlebar-Icon=omarchy-terminal-logo
 Terminal=false
 Categories=System;TerminalEmulator;
 Keywords=shell;prompt;command;commandline;

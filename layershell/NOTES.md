@@ -123,8 +123,8 @@ brackets, to that row). A hidden panel reads nothing and keeps nothing.
   (`powerprofilesctl list|get`; set with `omarchy-powerprofiles-set autodetect P`,
   as Omarchy's menu does), and the session actions LOCK, SUSPEND, LOG OUT, REBOOT,
   POWER OFF with exactly the commands of the Omarchy menu (`omarchy-system-lock`,
-  `systemctl suspend`, `omarchy-system-logout`, `omarchy-system-reboot`,
-  `omarchy-system-shutdown`). Every one asks first, YES / NO, with the keyboard on
+  `systemctl suspend`, `omarchy-system logout`, `omarchy-system reboot`,
+  `omarchy-system shutdown`). Every one asks first, YES / NO, with the keyboard on
   NO (Enter by accident is safe; `y` and `n` answer; Escape backs out). After a
   successful action the panel hides.
 

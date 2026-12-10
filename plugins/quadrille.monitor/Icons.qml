@@ -19,7 +19,8 @@ QtObject {
   ]
   // The hero's icons: two lines tall, so drawn at 15 x 15 in the same hand
   // (outline lit, the glass in the second tone: '2' with level 1 and dim muted),
-  // never a 7 x 7 scaled up. One screen on a stand (the stock panel's 󰍹)...
+  // never a 7 x 7 scaled up. One screen on a stand (the stock panel's 󰍹, for an
+  // external display)...
   readonly property var heroDisplay: [
     "###############",
     "#.............#",
@@ -37,23 +38,33 @@ QtObject {
     "......###......",
     "...#########..."
   ]
-  // ...and two, one behind the other with a pixel of air between (󰍺).
-  readonly property var heroDisplays: [
-    ".....##########",
-    ".....#........#",
-    ".....#.222222.#",
-    "............2.#",
-    "###########.2.#",
-    "#.........#.2.#",
-    "#.2222222.#...#",
-    "#.2222222.#.###",
-    "#.2222222.#.###",
-    "#.2222222.#....",
-    "#.........#....",
-    "###########....",
-    "###########....",
-    "....###........",
-    "..#######......"
+  // ...and a laptop (󰌢), for the built-in display: the lid at the top, the base below.
+  readonly property var heroLaptop: [
+    ".#############.",
+    ".#...........#.",
+    ".#.222222222.#.",
+    ".#.222222222.#.",
+    ".#.222222222.#.",
+    ".#.222222222.#.",
+    ".#.222222222.#.",
+    ".#.222222222.#.",
+    ".#.222222222.#.",
+    ".#...........#.",
+    ".#############.",
+    "...............",
+    "###############",
+    "#.............#",
+    "###############"
+  ]
+  // The same two, small, for the picker beside the hero.
+  readonly property var laptop: [
+    ".#####.",
+    ".#...#.",
+    ".#...#.",
+    ".#####.",
+    ".......",
+    "#######",
+    "......."
   ]
   // A display that is on.
   readonly property var tick: [
@@ -63,6 +74,16 @@ QtObject {
     "##.##..",
     ".###...",
     "..#....",
+    "......."
+  ]
+  // Nothing, the width of a sprite: the space a tick holds in a row without one.
+  readonly property var blank: [
+    ".......",
+    ".......",
+    ".......",
+    ".......",
+    ".......",
+    ".......",
     "......."
   ]
 }

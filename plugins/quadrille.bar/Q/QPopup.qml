@@ -57,6 +57,21 @@ PanelWindow {
   // alone, and the rows arrive tens of milliseconds after the window is up.
   property int settleCount: 3
 
+  // A panel waiting on something that may open a window of its own, such as a
+  // password manager asking to approve a key: the panel stays on show but steps
+  // aside, so that window can take the keyboard and the pointer. Only the card
+  // takes clicks, a click elsewhere does not close the panel, and the keyboard
+  // comes back to the panel when it stops waiting (KeyboardPanel.yielding).
+  property bool yielding: false
+  onYieldingChanged: {
+    if (yielding || !open) return
+    focusPrimed = false
+    beginFocusPrime()
+    if (focusTarget) Qt.callLater(function() {
+      if (root.open && !root.yielding && root.focusTarget) root.focusTarget.forceActiveFocus()
+    })
+  }
+
   // Item that should take keyboard focus once the panel maps (see KeyboardPanel).
   property Item focusTarget: null
 
@@ -93,7 +108,7 @@ PanelWindow {
 
   WlrLayershell.namespace: "omarchy-keyboard-panel"
   WlrLayershell.layer: WlrLayer.Overlay
-  WlrLayershell.keyboardFocus: open
+  WlrLayershell.keyboardFocus: open && !yielding
     ? (focusPrimed ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive)
     : WlrKeyboardFocus.None
 
@@ -128,7 +143,9 @@ PanelWindow {
     var actual = (root.barPos === "top" || root.barPos === "bottom") ? root.barH : root.barW
     return Math.max(bar.barSize, actual) + root.gap
   }
+  // Yielding, only the card is clickable: the rest reaches the windows beneath.
   mask: Region {
+    item: root.yielding ? card : null
     width: root.screenW
     height: root.screenH
   }
@@ -332,7 +349,7 @@ PanelWindow {
 
   // A transparent twin on every other output, to catch a click there.
   Variants {
-    model: root.open ? Quickshell.screens : []
+    model: root.open && !root.yielding ? Quickshell.screens : []
 
     delegate: Component {
       PanelWindow {

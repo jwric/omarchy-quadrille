@@ -322,14 +322,25 @@ QtObject {
     "#####.#",
     ".###.#."
   ]
-  readonly property var hourglass: [
-    "#######",
-    ".#####.",
+  // A padlock with its shackle lifted off the body: passwordless sudo.
+  readonly property var lockOpen: [
     "..###..",
-    "...#...",
-    "..#.#..",
-    ".#####.",
+    ".#...#.",
+    ".#.....",
+    "#######",
+    "###.###",
+    "###.###",
     "#######"
+  ]
+  // A screen with a pointer on it: someone else is at the controls.
+  readonly property var remoteDesktop: [
+    "#######",
+    "#.....#",
+    "#.#...#",
+    "#.##..#",
+    "#.###.#",
+    "#######",
+    "..###.."
   ]
   // ---- bar widgets
   readonly property var update: [
@@ -412,6 +423,16 @@ QtObject {
     ".......",
     ".......",
     "......."
+  ]
+  // The world clock: land in ink on a disc of faint sea, the Atlantic between.
+  readonly property var globe: [
+    "..,#,..",
+    ".##,,#.",
+    "###,,##",
+    ",##,###",
+    ",,##,##",
+    ".,,#,#.",
+    "..,,,.."
   ]
   // ---- weather: 9 x 7, a cloud with what it carries
   readonly property var cloud: [

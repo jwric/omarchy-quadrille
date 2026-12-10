@@ -11,10 +11,22 @@ cross-device aggregation); `Agent.qml` is the per-record file watcher.
 
 - **Hero** — the mark, the tool, and the plan it runs on ("Max 20x", "Pro").
   Auth and endpoint problems replace the plan line and repeat in a card.
-- **Subscription switch** — one chip per enabled agent (`h`/`l` or click).
-  It appears only when more than one agent is enabled.
+- **Subscription switch** — one chip per line (`h`/`l` or click), in the order
+  the stock panel's list was dragged into. A line is an agent, or each account
+  of an agent that has several (`omarchy agent account`): its name and the
+  account's label in the hero, the account's email beside the plan. It
+  appears only when more than one line is shown.
 - **Limits** — the percentage of each allowance used, a matching meter, and
-  the time until the session or weekly window resets.
+  the time until the session or weekly window resets. A window whose reset
+  has passed reads zero. A model-scoped allowance on the same clock (Claude's
+  Fable weekly) is a tick above that window's meter, named on hover, which
+  also says how old numbers kept past a failed check are. Codex's free resets
+  sit under the rows.
+- **Spend** — pay-as-you-go agents (Fireworks, OpenRouter, DeepSeek, ...) show
+  the last 30 days as a bar a day, scaled to the busiest, or this month's spend
+  as a meter when the account has a cap; `~` marks an estimate counted from this
+  machine's sessions. Hover a day for what it cost. With a balance, the balance
+  is shown alone.
 - **Balance** — prepaid agents report a credit ledger instead of limits:
   remaining credit, a fuel-gauge meter that drains toward empty, and
   funded-versus-spent detail.
@@ -24,6 +36,10 @@ cross-device aggregation); `Agent.qml` is the per-record file watcher.
   to the heaviest model,
   the same way the weekly chart scales to its busiest day. Hover for the
   input / output / cache split.
+
+The bar icon lights when any account in use is at 90% of a window, a prepaid
+balance is down to its last 10%, or spend is at 90% of its cap, on any line,
+not only the one on show.
 
 A subscription appears only when it is enabled in settings and has actually
 recorded usage — on this machine or on a synced one. With one such agent
@@ -46,15 +62,21 @@ record that lands in the directory regardless of who wrote it.
 
 Adding an agent therefore never touches this plugin: ship a collector that
 prints the record contract (see the `claude` and `codex` collectors in
-`bin/`), and the panel gains a tab. An `assets/<id>.svg` mark is optional —
-with an `assets/<id>-light.svg` twin if the mark needs a dark variant for
-light surfaces — and the bar glyph stands in when there is none.
+`bin/`), and the panel gains a tab. The marks are sprites (`Icons.qml`: Claude,
+Codex, Fireworks, and a chip for local models); any other agent wears the robot.
+The `assets/*.svg` pictures are the stock panel's and this clone does not draw them.
+
+These three are the ones this clone is named for; stock 4.6 ships a collector for
+every agent it lists (see its README). The clone runs none of them: it reads
+the records `omarchy-agent-usage-update` writes, `collectors.py` and all stay
+in the stock plugin, and any record with a `spend`, `accounts`, `resetCredits`
+or a stale `limits` is drawn.
 
 | Collector | Limits | Local stats |
 |---|---|---|
 | `claude` | Anthropic's OAuth usage endpoint (5-hour session + 7-day weekly) | `~/.claude/projects` transcripts, opencode sessions on an Anthropic provider, plus `stats-cache.json` and `history.jsonl` as fallback |
 | `codex` | The Codex app-server RPC | native Codex CLI session files (plus pi and opencode sessions) |
-| `fireworks` | Estimated prepaid balance: configured funding minus rated account costs | Fireworks billing API, grouped by day and model for the last 30 days |
+| `fireworks` | The last 30 days' spend (UTC days), or this month's against the cap | Fireworks billing API, grouped by day and model for the last 30 days |
 
 Claude limits need a signed-in CLI; without credentials the panel says so and
 falls back to local stats only. A non-default Claude directory is honored via
@@ -64,40 +86,13 @@ falls back to local stats only. A non-default Claude directory is honored via
 opencode stores in `~/.local/share/opencode/auth.json` when Fireworks is
 signed in there.
 
-### Fireworks balance
-
-The collector first asks the account's `:getBalance` endpoint for the real
-prepaid ledger. That endpoint exists but is permission-gated, and as of
-August 2026 no console-issued API key passes it — Fireworks appears to
-reserve it for the dashboard session. The probe stays because it is cheap
-and the live figure lights up automatically if Fireworks ever opens it to
-keys. Until then the collector falls back to estimating the balance from
-configuration in `~/.config/omarchy/agents/fireworks.json`:
-
-```json
-{
-  "accountId": "",
-  "fundedAmount": 20,
-  "fundedAt": "2026-07-01"
-}
-```
-
-Set `fundedAmount` to the credits purchased and optionally `fundedAt` to the
-purchase date; with no date, the collector uses the account creation time. It
-subtracts rated account costs and the panel labels the result as estimated.
-For a later top-up, increase `fundedAmount` by the new credit while keeping
-the original `fundedAt`, so both the funding and spend still cover the same
-period. `accountId` only matters when one API key can access several
-accounts. Without a configured `fundedAmount` the tab still shows token
-usage, just no balance. With a live ledger, `fundedAmount` is optional and
-only adds the meter and the spent-of-funded line under the real figure.
-
 ## Interactions
 
-- Bar icon: left = panel, right = launch agent, middle = next subscription.
+- Bar icon: left = panel, right = launch agent, middle = refresh.
 - Panel: `h`/`l` switch subscription, `j`/`k` scroll, `r` or Enter refresh,
   Tab moves to the neighboring bar panel, Esc closes.
-- IPC: `omarchy-shell omarchy.agents <open|close|toggle|refresh|next>`.
+- IPC: `omarchy-shell omarchy.agents <open|close|toggle|refresh|next>`, and
+  `showAgent <id> <true|false>` to hide or show an agent.
 
 ## Settings
 

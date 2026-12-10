@@ -276,7 +276,9 @@ def main():
             powerprofilesctl(state, args)
         elif name == "omarchy-powerprofiles-set":
             state["profile"] = args[-1]
-        elif name in ("omarchy-system-lock", "omarchy-system-logout", "omarchy-system-reboot", "omarchy-system-shutdown"):
+        elif name == "omarchy-system-lock" or (
+            name == "omarchy-system" and args in (["logout"], ["reboot"], ["shutdown"])
+        ):
             pass  # written down, never done
         elif name == "systemctl" and args == ["suspend"]:
             pass  # written down, never done

@@ -1,3 +1,10 @@
+// The bar's sections in the order they run along it, and tray, drawn inside
+// the tray's drawer, as Util.barSections has them. The center group sits in the
+// middle of the bar, wherever the center anchor puts it; centerBegin and
+// centerEnd hang off its two edges.
+var sections = ["left", "centerBegin", "center", "centerEnd", "right", "tray"]
+var centerSections = ["centerBegin", "center", "centerEnd"]
+
 function isPlainObject(value) {
   return !!value && typeof value === "object" && !Array.isArray(value)
 }
@@ -35,7 +42,7 @@ function pinTrayToInner(entries, section) {
     else result.push(values[i])
   }
   if (trayEntry) {
-    if (section === "right") result.unshift(trayEntry)
+    if (section === "right" || section === "centerEnd") result.unshift(trayEntry)
     else result.push(trayEntry)
   }
   return result
@@ -75,7 +82,7 @@ function entriesAfter(entries, name) {
 // a duplicated id makes the push ambiguous.
 function inlineSettingsDelta(current, next) {
   if (!isPlainObject(current) || !isPlainObject(next)) return null
-  var regions = ["left", "center", "right"]
+  var regions = sections
   var counts = {}
   for (var r = 0; r < regions.length; r++) {
     var entries = Array.isArray(next[regions[r]]) ? next[regions[r]] : []
@@ -208,8 +215,45 @@ function nearestDropTarget(candidates, point, vertical) {
   return best
 }
 
+// Panel tabbing and positional hotkeys take the center as one section: the
+// group and the two sections hanging off it, in the order they read.
+function navigationRegions(region) {
+  var name = String(region || "")
+  return centerSections.indexOf(name) !== -1 ? centerSections.slice() : [name]
+}
+
+// Whether a real fullscreen window covers the output, which is what takes the
+// clicks along the bar's edge. Hyprland reports a maximized window as
+// fullscreen 1 and a real one with bit 2 set; only the latter counts, and
+// scrolling layouts keep fullscreen flags on columns outside the viewport, so
+// the window's rectangle has to cover the screen as well. A special workspace
+// shown over the active one is checked in its place. `toplevels` are
+// Quickshell's Hyprland toplevels; `screen` is { x, y, width, height } in
+// compositor coordinates.
+function fullscreenOn(toplevels, workspaceId, hasFullscreen, specialWorkspaceName, screen) {
+  if (!specialWorkspaceName && !hasFullscreen) return false
+  var list = toplevels || []
+  for (var i = 0; i < list.length; i++) {
+    var toplevel = list[i]
+    if (!toplevel || !toplevel.workspace) continue
+    if (specialWorkspaceName) {
+      if (toplevel.workspace.name !== specialWorkspaceName) continue
+    } else if (toplevel.workspace.id !== workspaceId) continue
+    var ipc = toplevel.lastIpcObject
+    if (!ipc || (Number(ipc.fullscreen) & 2) === 0 || !ipc.at || !ipc.size) continue
+    // IPC geometry rounds logical pixels at fractional scales.
+    if (ipc.at[0] <= screen.x + 1 && ipc.at[1] <= screen.y + 1
+        && ipc.at[0] + ipc.size[0] >= screen.x + screen.width - 1
+        && ipc.at[1] + ipc.size[1] >= screen.y + screen.height - 1) return true
+  }
+  return false
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
+    sections: sections,
+    navigationRegions: navigationRegions,
+    fullscreenOn: fullscreenOn,
     isDrawnSlot: isDrawnSlot,
     pickDrawnSlot: pickDrawnSlot,
     pickPanelSlot: pickPanelSlot,

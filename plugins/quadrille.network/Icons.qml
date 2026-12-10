@@ -99,4 +99,34 @@ QtObject {
     ".#.#.#.",
     ".#####."
   ]
+
+  // A network that wants a sign-in: an arrow going in at a door.
+  readonly property var portal: [
+    "....###",
+    "....#..",
+    "..#.#..",
+    "#####..",
+    "..#.#..",
+    "....#..",
+    "....###"
+  ]
+  // The passphrase prompt's show / hide toggle: an eye, and the eye struck through.
+  readonly property var eye: [
+    ".......",
+    "..###..",
+    ".#...#.",
+    "#..#..#",
+    ".#...#.",
+    "..###..",
+    "......."
+  ]
+  readonly property var eyeOff: [
+    "......#",
+    "..####.",
+    ".#..##.",
+    "#..#..#",
+    ".##..#.",
+    ".####..",
+    "#......"
+  ]
 }

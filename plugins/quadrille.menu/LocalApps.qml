@@ -21,6 +21,10 @@ QtObject {
 
   signal appsChanged()
 
+  // An uninstall that has to open a terminal (a package asking for a password)
+  // says so, so an open menu can step aside; other removals happen in place.
+  signal removalNeedsTerminal()
+
   property Connections watcher: Connections {
     target: DesktopEntries.applications
     function onValuesChanged() { root.appsChanged() }
@@ -85,6 +89,19 @@ QtObject {
   function remove(desktopId, name) {
     var id = String(desktopId || "")
     if (!id) return
-    Quickshell.execDetached([root.omarchyPath + "/bin/omarchy-remove-launcher-entry", id, String(name || id)])
+    // The login shell gives the removal commands the session PATH.
+    removal.createObject(root, {
+      command: ["bash", "-lc", 'exec "$@"', "bash", root.omarchyPath + "/bin/omarchy-remove-launcher-entry", id, String(name || id)],
+      running: true
+    })
+  }
+
+  property Component removal: Component {
+    Process {
+      stdout: SplitParser {
+        onRead: function(line) { if (line === "terminal") root.removalNeedsTerminal() }
+      }
+      onExited: destroy()
+    }
   }
 }

@@ -32,6 +32,9 @@ BarWidget {
   property real room: 1e9
   readonly property bool elastic: true
 
+  // The most rows a popup list shows before it scrolls.
+  readonly property int listRows: 12
+
   readonly property var pinnedIds: settings.pinned instanceof Array ? settings.pinned : []
   readonly property var hiddenIds: settings.hidden instanceof Array ? settings.hidden : []
 
@@ -111,7 +114,7 @@ BarWidget {
 
   // `omarchy-shell quadrille.tray drawer | manage | menu <i> | close`: the same,
   // from a keybinding or a script, on every bar's tray.
-  IpcHandler {
+  ShellIpc {
     target: "quadrille.tray"
     function drawer(): void { root.broadcast("showDrawer") }
     function manage(): void { root.broadcast("showManage") }
@@ -133,6 +136,14 @@ BarWidget {
   }
   function openMenu(item, anchor) {
     if (!item) return
+    // Apps that draw their own context menu (Windows apps under Wine) publish no
+    // D-Bus menu, and Quickshell can only show D-Bus menus: ask the app for its own.
+    if (!item.hasMenu) {
+      drawerPopup.open = false
+      managePopup.open = false
+      Util.execArgv(["omarchy-tray-context-menu", String(item.id)])
+      return
+    }
     if (!item.menu) {
       // no dbusmenu: ask the application to show its own
       var win = anchor.QsWindow.window
@@ -201,10 +212,20 @@ BarWidget {
     width: root.cellW
     height: root.g.px(14)
     tooltipText: root.tip(entry)
+    // A double-click is two presses here. Its second one activates the item again
+    // only for the apps that want it (TrayModel.activatesOnDoubleClick: Wine's
+    // Windows apps); a native app that toggles its window on each activate would
+    // open and hide again.
+    property double lastActivated: 0
     onPressed: function(b) {
       if (b === Qt.RightButton) root.openMenu(entry, button)
       else if (b === Qt.MiddleButton) entry.secondaryActivate()
-      else root.activate(entry, button)
+      else {
+        var now = Date.now()
+        var second = now - lastActivated < Qt.styleHints.mouseDoubleClickInterval
+        lastActivated = second ? 0 : now
+        if (!second || TrayModel.activatesOnDoubleClick(entry)) root.activate(entry, button)
+      }
     }
     onWheelMoved: function(delta) { entry.scroll(delta, false) }
 
@@ -233,45 +254,51 @@ BarWidget {
     anchorItem: chevron
     bar: root.bar
     owner: drawerPopup
-    contentWidth: g.px(3 + 11 + 2) + drawerCells * g.cellW + g.px(3)
-    contentHeight: Math.max(1, drawerColumn.implicitHeight)
+    contentWidth: g.px(3 + 11 + 2) + drawerCells * g.cellW + g.px(3) + g.px(4)
+    contentHeight: Math.max(1, drawerView.height)
     readonly property int drawerCells: {
       var widest = 14
       for (var i = 0; i < root.behind.length; i++) widest = Math.max(widest, Math.min(30, root.nameOf(root.behind[i]).length))
       return widest
     }
 
-    Column {
-      id: drawerColumn
+    // A long list scrolls: a row is 14 vpx, and at most `listRows` show.
+    QScroll {
+      id: drawerView
       width: parent.width
-      Repeater {
-        model: root.behind
-        delegate: BarButton {
-          id: drow
-          required property var modelData
-          bar: root.bar
-          width: drawerColumn.width
-          height: root.g.px(14)
-          tooltipText: ""
-          onPressed: function(b) {
-            if (b === Qt.RightButton) root.openMenu(modelData, chevron)
-            else if (b === Qt.MiddleButton) modelData.secondaryActivate()
-            else { root.activate(modelData, drow); if (!modelData.onlyMenu) drawerPopup.open = false }
-          }
-          Rectangle {
-            anchors.fill: parent; antialiasing: false
-            color: drow.hovered ? Role.accent : "transparent"
-          }
-          PixelIcon {
-            x: root.g.px(2); y: root.g.px(1)
-            source: String(modelData.icon || ""); silhouette: root.iconSilhouette(modelData); cells: 11
-            ink: drow.hovered ? Role.onAccent : Role.ink
-          }
-          PixelText {
-            x: root.g.px(2 + 11 + 2); y: root.g.centre(parent.height, height)
-            text: root.nameOf(modelData)
-            ink: drow.hovered ? Role.onAccent : Role.ink
-            columns: drawerPopup.drawerCells
+      height: Math.min(drawerColumn.implicitHeight, g.px(14 * root.listRows))
+      Column {
+        id: drawerColumn
+        width: parent.width
+        Repeater {
+          model: root.behind
+          delegate: BarButton {
+            id: drow
+            required property var modelData
+            bar: root.bar
+            width: drawerColumn.width
+            height: root.g.px(14)
+            tooltipText: ""
+            onPressed: function(b) {
+              if (b === Qt.RightButton) root.openMenu(modelData, chevron)
+              else if (b === Qt.MiddleButton) modelData.secondaryActivate()
+              else { root.activate(modelData, drow); if (!modelData.onlyMenu) drawerPopup.open = false }
+            }
+            Rectangle {
+              anchors.fill: parent; antialiasing: false
+              color: drow.hovered ? Role.accent : "transparent"
+            }
+            PixelIcon {
+              x: root.g.px(2); y: root.g.px(1)
+              source: String(modelData.icon || ""); silhouette: root.iconSilhouette(modelData); cells: 11
+              ink: drow.hovered ? Role.onAccent : Role.ink
+            }
+            PixelText {
+              x: root.g.px(2 + 11 + 2); y: root.g.centre(parent.height, height)
+              text: root.nameOf(modelData)
+              ink: drow.hovered ? Role.onAccent : Role.ink
+              columns: drawerPopup.drawerCells
+            }
           }
         }
       }
@@ -302,7 +329,7 @@ BarWidget {
     anchorItem: chevron
     bar: root.bar
     owner: managePopup
-    contentWidth: g.px(3 + 11 + 2) + manageCells * g.cellW + g.px(2 + 7 + 2 + 7 + 3)
+    contentWidth: g.px(3 + 11 + 2) + manageCells * g.cellW + g.px(2 + 7 + 2 + 7 + 3) + g.px(4)
     contentHeight: manageColumn.implicitHeight
     readonly property int manageCells: {
       var widest = 14
@@ -318,38 +345,48 @@ BarWidget {
         PixelText { x: root.g.px(3); y: root.g.centre(parent.height, height); text: "TRAY ICONS"; ink: Role.muted }
       }
       Rectangle { width: parent.width; height: root.g.hair; color: Role.edge; antialiasing: false }
-      Repeater {
-        model: root.everything
-        delegate: Item {
-          id: mrow
-          required property var modelData
-          readonly property string iid: String(modelData.id || "")
-          readonly property bool isPinned: root.pinnedIds.indexOf(iid) !== -1
-          readonly property bool isHidden: root.hiddenIds.indexOf(iid) !== -1
-          width: manageColumn.width; height: root.g.px(14)
-          PixelIcon { x: root.g.px(2); y: root.g.px(1); source: String(modelData.icon || ""); silhouette: root.iconSilhouette(modelData); cells: 11 }
-          PixelText {
-            x: root.g.px(2 + 11 + 2); y: root.g.centre(parent.height, height)
-            text: root.nameOf(modelData); ink: Role.ink; columns: managePopup.manageCells
-          }
-          // pin and hide: two 7 x 7 toggles, lit when set
-          BarButton {
-            id: hideButton
-            bar: root.bar
-            x: parent.width - root.g.px(3 + 7 + 2 + 7 + 2); y: 0
-            width: root.g.px(11); height: parent.height
-            tooltipText: mrow.isHidden ? "Show" : "Hide"
-            onPressed: function() { root.toggleHide(mrow.iid) }
-            Sprite { x: root.g.px(2); y: root.g.centre(parent.height, height); rows: mrow.isHidden ? Sprites.eyeOff : Sprites.eye; color: mrow.isHidden ? Role.alarm : (hideButton.hovered ? Role.ink : Role.muted) }
-          }
-          BarButton {
-            id: pinButton
-            bar: root.bar
-            x: parent.width - root.g.px(3 + 7 + 2); y: 0
-            width: root.g.px(11); height: parent.height
-            tooltipText: mrow.isPinned ? "Unpin" : "Pin"
-            onPressed: function() { root.togglePin(mrow.iid) }
-            Sprite { x: root.g.px(2); y: root.g.centre(parent.height, height); rows: Sprites.pin; color: mrow.isPinned ? Role.accent : (pinButton.hovered ? Role.ink : Role.muted) }
+      // The header stays; a long list of icons scrolls under it.
+      QScroll {
+        id: manageView
+        width: parent.width
+        height: Math.min(manageRows.implicitHeight, g.px(14 * root.listRows))
+        Column {
+          id: manageRows
+          width: parent.width
+          Repeater {
+            model: root.everything
+            delegate: Item {
+              id: mrow
+              required property var modelData
+              readonly property string iid: String(modelData.id || "")
+              readonly property bool isPinned: root.pinnedIds.indexOf(iid) !== -1
+              readonly property bool isHidden: root.hiddenIds.indexOf(iid) !== -1
+              width: manageRows.width; height: root.g.px(14)
+              PixelIcon { x: root.g.px(2); y: root.g.px(1); source: String(modelData.icon || ""); silhouette: root.iconSilhouette(modelData); cells: 11 }
+              PixelText {
+                x: root.g.px(2 + 11 + 2); y: root.g.centre(parent.height, height)
+                text: root.nameOf(modelData); ink: Role.ink; columns: managePopup.manageCells
+              }
+              // pin and hide: two 7 x 7 toggles, lit when set
+              BarButton {
+                id: hideButton
+                bar: root.bar
+                x: parent.width - root.g.px(3 + 7 + 2 + 7 + 2); y: 0
+                width: root.g.px(11); height: parent.height
+                tooltipText: mrow.isHidden ? "Show" : "Hide"
+                onPressed: function() { root.toggleHide(mrow.iid) }
+                Sprite { x: root.g.px(2); y: root.g.centre(parent.height, height); rows: mrow.isHidden ? Sprites.eyeOff : Sprites.eye; color: mrow.isHidden ? Role.alarm : (hideButton.hovered ? Role.ink : Role.muted) }
+              }
+              BarButton {
+                id: pinButton
+                bar: root.bar
+                x: parent.width - root.g.px(3 + 7 + 2); y: 0
+                width: root.g.px(11); height: parent.height
+                tooltipText: mrow.isPinned ? "Unpin" : "Pin"
+                onPressed: function() { root.togglePin(mrow.iid) }
+                Sprite { x: root.g.px(2); y: root.g.centre(parent.height, height); rows: Sprites.pin; color: mrow.isPinned ? Role.accent : (pinButton.hovered ? Role.ink : Role.muted) }
+              }
+            }
           }
         }
       }

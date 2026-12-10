@@ -71,8 +71,9 @@ launcher (which falls back to the stock screensaver) and counts the
 screensaver's surfaces as the stock one's window, so the lock still comes on
 time. It is opt-in, like the lock screen, because the idle service also decides
 when the screen locks. The launcher honours Omarchy's screensaver switch, runs
-as `org.omarchy.screensaver` (so `omarchy-system-lock` stops it) and logs to the
-journal (`journalctl -t quadrille-screensaver`). For the menu's *Screensaver*
+as `org.omarchy.screensaver` (the name Omarchy's tools look for; Omarchy 4.6's
+`omarchy-system-lock` stops only its own binary, so the idle clone stops this one
+when it locks) and logs to the journal (`journalctl -t quadrille-screensaver`). For the menu's *Screensaver*
 entry, add to `~/.config/omarchy/extensions/omarchy-menu.jsonc` (the icon and
 label too: the menu labels an override without them by its id):
 

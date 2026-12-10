@@ -16,6 +16,9 @@ Item {
   property bool active: false
   property bool hasCursor: false
   property bool danger: false
+  // Lit by an accent hairline and legend instead of a raised face (stock
+  // PanelActionButton.outlined: the agents panel's buttons).
+  property bool outlined: false
   // Air either side of the contents, in vpx.
   property int air: 3
   // Stretch to this width (logical px) instead of fitting the legend.
@@ -36,18 +39,18 @@ Item {
   height: implicitHeight
 
   readonly property color ink: !enabledState ? Role.faint
-    : (active ? Role.onAccent : (danger && hot ? Role.alarm : (hot || hasCursor ? Role.ink : Role.muted)))
+    : (active ? Role.onAccent : (danger && hot ? Role.alarm : (outlined && hot ? Role.accent : (hot || hasCursor ? Role.ink : Role.muted))))
 
   Rectangle {
     anchors.fill: parent
     antialiasing: false
-    color: root.active ? Role.accent : (root.danger && root.hot ? Role.alarm : Role.edge)
+    color: root.active ? Role.accent : (root.danger && root.hot ? Role.alarm : (root.outlined && root.hot ? Role.accent : Role.edge))
   }
   Rectangle {
     anchors.fill: parent
     anchors.margins: root.g.hair
     antialiasing: false
-    color: root.active ? Role.accent : (area.pressed && root.enabledState ? Role.hover : (root.hot ? Role.raised : Role.ground))
+    color: root.active ? Role.accent : (area.pressed && root.enabledState ? Role.hover : (root.hot && !root.outlined ? Role.raised : Role.ground))
   }
 
   Row {

@@ -19,11 +19,21 @@ Item {
   property bool cursorActive: false
   property bool clearConfirmOpen: false
   property var history: []
+  property bool historyReady: false
+  property bool historyLoaded: false
+  property var pendingEntries: []
+  property var persistableEntry: null
+  property string expectingPersistedKey: ""
+  property bool textWatcherEmpty: false
+  property bool imageWatcherEmpty: false
 
   property string historyPath: Quickshell.env("HOME") + "/.local/state/omarchy/clipboard-history.json"
-  // the stock plugin's own capture script: the watchers below are the same
-  // process the stock plugin starts (and kills at startup), so they never run twice
+  readonly property string imageDir: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/omarchy/clipboard-images"
+  // the stock plugin's own scripts: the watchers below are the same process the
+  // stock plugin starts (and kills at startup), so they never run twice
   property string captureScript: root.omarchyPath + "/shell/plugins/clipboard/capture.sh"
+  property string persistScript: root.omarchyPath + "/shell/plugins/clipboard/persist.sh"
+  property string sweepScript: root.omarchyPath + "/shell/plugins/clipboard/sweep.sh"
   // The pixel grid of the screen the overlay is on, and the card's geometry in
   // vpx: a list of one-line rows, the selected entry in full beside it.
   readonly property var g: Px.forWindow(panel)
@@ -35,7 +45,7 @@ Item {
   readonly property int innerVpx: listVpx + 4 + 1 + 4 + previewVpx
   // theme tokens the logic below still reads
   property color scrim: Commons.Color.menu.scrim
-  property int historyLimit: 300
+  property int historyLimit: 500
 
   function open(payloadJson) {
     if (!root.opened) root.screenObj = Px.focusedScreen()
@@ -66,12 +76,58 @@ Item {
     return ClipboardHistory.entryKey(entry)
   }
 
+  function pruneRemovedImages(previousHistory, nextHistory) {
+    var removed = ClipboardHistory.removedImageEntries(previousHistory, nextHistory, root.imageDir)
+    if (removed.length === 0) return
+
+    var args = []
+    for (var i = 0; i < removed.length; i++)
+      args.push(removed[i].path, removed[i].inode)
+
+    // Serialize with capture.sh on the same lock and check the recorded inode
+    // so a delayed prune can never unlink a freshly re-captured copy of the
+    // same image hash.
+    Quickshell.execDetached([
+      "bash", "-c",
+      "dir=$1; shift\n" +
+      "[[ -d $dir ]] || exit 0\n" +
+      "(\n" +
+      "  flock 9 || exit 0\n" +
+      "  while (( $# >= 2 )); do\n" +
+      "    path=$1; expected_inode=$2; shift 2\n" +
+      "    [[ -f $path && ! -L $path ]] || continue\n" +
+      "    if [[ -n $expected_inode && $(stat -c '%i' -- \"$path\" 2>/dev/null) == \"$expected_inode\" ]]; then\n" +
+      "      rm -f -- \"$path\"\n" +
+      "    fi\n" +
+      "  done\n" +
+      ") 9>\"$dir/.lock\"\n",
+      "omarchy-clipboard-prune",
+      root.imageDir
+    ].concat(args))
+  }
+
   function loadHistory(raw) {
-    root.history = ClipboardHistory.parseHistory(raw)
+    if (root.historyLoaded) return
+    root.historyLoaded = true
+
+    var loaded = ClipboardHistory.parseHistory(raw)
+    var pending = root.pendingEntries
+    root.pendingEntries = []
+
+    var next = loaded
+    for (var i = 0; i < pending.length; i++)
+      next = ClipboardHistory.addEntry(next, pending[i], root.historyLimit)
+
+    root.history = next
+    if (pending.length > 0) {
+      root.pruneRemovedImages(loaded, next)
+      root.saveHistory()
+    }
     if (root.opened) root.rebuildDisplay()
   }
 
   function saveHistory() {
+    if (!root.historyLoaded) return
     historyFile.setText(JSON.stringify(root.history.slice(0, root.historyLimit), null, 2) + "\n")
   }
 
@@ -79,13 +135,90 @@ Item {
     var normalized = ClipboardHistory.normalizeEntry(entry)
     if (!normalized) return
 
-    root.history = ClipboardHistory.addEntry(root.history, normalized, root.historyLimit)
+    if (!root.historyLoaded) {
+      root.pendingEntries = root.pendingEntries.concat([normalized])
+      return
+    }
+
+    var previous = root.history
+    var next = ClipboardHistory.addEntry(previous, normalized, root.historyLimit)
+    root.history = next
+    root.pruneRemovedImages(previous, next)
     root.saveHistory()
     if (root.opened) root.rebuildDisplay()
   }
 
+  function inHistory(key) {
+    return root.history.some(function(entry) { return ClipboardHistory.entryKey(entry) === key })
+  }
+
+  // Text goes over stdin as JSON so it stays out of argv and keeps its NUL bytes.
+  function persistEntry(entry) {
+    var isText = entry.type === "text"
+    root.expectingPersistedKey = ClipboardHistory.entryKey(entry)
+    persistProc.payload = isText ? JSON.stringify(entry.text) : ""
+    persistProc.stdinEnabled = isText
+    persistProc.command = isText ? [root.persistScript, "text"] : [root.persistScript, "image", entry.mime, entry.path]
+    persistProc.running = true
+  }
+
+  function handleWatcherEmpty(source) {
+    if (source === "text") root.textWatcherEmpty = true
+    else if (source === "image") root.imageWatcherEmpty = true
+    else return
+
+    if ((textWatchProc.running && !root.textWatcherEmpty) ||
+        (imageWatchProc.running && !root.imageWatcherEmpty)) {
+      return
+    }
+
+    root.textWatcherEmpty = false
+    root.imageWatcherEmpty = false
+
+    // An entry deleted since it was copied is not brought back by its app closing,
+    // and a restore cannot start while one is running, so it must not expect an echo.
+    var entry = root.persistableEntry
+    root.persistableEntry = null
+    if (entry && !persistProc.running && root.inHistory(ClipboardHistory.entryKey(entry))) root.persistEntry(entry)
+  }
+
   function addClipboardJson(line) {
-    root.addClipboardEntry(ClipboardHistory.parseEntryJson(line))
+    var raw = String(line || "").trim()
+    if (!raw) return
+
+    var parsed
+    try { parsed = JSON.parse(raw) } catch (e) { return }
+    if (!parsed || typeof parsed !== "object") return
+
+    if (parsed.type === "empty") {
+      root.handleWatcherEmpty(parsed.source)
+      return
+    }
+
+    // A sensitive, blank or failed copy is not an entry, and leaves nothing to restore.
+    var normalized = ClipboardHistory.normalizeEntry(parsed)
+    if (!normalized) {
+      root.persistableEntry = null
+      return
+    }
+
+    var key = ClipboardHistory.entryKey(normalized)
+    if (normalized.type === "text") root.textWatcherEmpty = false
+    else if (normalized.type === "image") root.imageWatcherEmpty = false
+
+    // Our own wl-copy comes back through the watchers: it must not re-arm, and an
+    // entry deleted while its restore was in flight must not come back into history.
+    var isPersistedEcho = key === root.expectingPersistedKey
+    root.expectingPersistedKey = ""
+
+    if (!isPersistedEcho) {
+      root.persistableEntry = normalized
+    } else if (!root.inHistory(key)) {
+      root.pruneRemovedImages([normalized], root.history)
+      return
+    }
+
+    root.addClipboardEntry(normalized)
   }
 
   function requestClearHistory() {
@@ -101,7 +234,9 @@ Item {
   }
 
   function confirmClearHistory() {
+    var previous = root.history
     root.history = ClipboardHistory.clearHistory()
+    root.pruneRemovedImages(previous, root.history)
     root.saveHistory()
     root.selectedIndex = 0
     root.cursorActive = false
@@ -115,7 +250,9 @@ Item {
     if (index < 0 || index >= displayModel.count) return
 
     var row = displayModel.get(index)
-    root.history = ClipboardHistory.removeEntryAt(root.history, row.historyIndex)
+    var previous = root.history
+    root.history = ClipboardHistory.removeEntryAt(previous, row.historyIndex)
+    root.pruneRemovedImages(previous, root.history)
     root.saveHistory()
 
     if (displayModel.count <= 1) {
@@ -126,10 +263,11 @@ Item {
     }
 
     root.disarmPointer()
-    root.rebuildDisplay()
+    root.rebuildDisplay(true)
   }
 
-  function rebuildDisplay() {
+  function rebuildDisplay(preserveScroll) {
+    var savedY = resultList.contentY
     var rows = ClipboardHistory.displayRows(root.history, root.filterText, 50)
 
     displayModel.clear()
@@ -151,7 +289,9 @@ Item {
     else if (selectedIndex < 0) selectedIndex = 0
 
     Qt.callLater(function() {
-      if (displayModel.count > 0) resultList.positionViewAtIndex(root.selectedIndex, ListView.Contain)
+      if (displayModel.count === 0) return
+      if (preserveScroll) Util.clampContentY(resultList, savedY)
+      resultList.positionViewAtIndex(root.selectedIndex, ListView.Contain)
     })
   }
 
@@ -246,24 +386,36 @@ Item {
     referenceItem: card
   }
 
+  // Sole writer: atomicWrites preserves the 0600 mode prepared by initProc,
+  // and omitting watchChanges avoids re-reading and re-parsing history on our
+  // own writes or unrelated changes under ~/.local/state/omarchy.
   FileView {
     id: historyFile
-    path: root.historyPath
-    watchChanges: true
+    path: root.historyReady ? root.historyPath : ""
     atomicWrites: true
     printErrors: false
-    onLoaded: root.loadHistory(text())
-    onLoadFailed: root.loadHistory("[]")
-    onFileChanged: reload()
+    onLoaded: if (root.historyReady) root.loadHistory(text())
+    onLoadFailed: if (root.historyReady) root.loadHistory("[]")
   }
 
-  // Reap watchers left behind by a previous shell instance, then start our
-  // own. The pdeathsig on the watchers makes the kernel kill them whenever
-  // the shell exits, however it exits, so no further lifecycle management.
+  // Prepare the private history file at 0600, reap watchers left behind by a
+  // previous shell instance, then load history and start our own watchers.
+  // The pdeathsig on the watchers makes the kernel kill them whenever the
+  // shell exits, however it exits, so no further lifecycle management.
   Process {
     id: initProc
-    command: ["pkill", "-f", "wl-paste .*--watch .*/shell/plugins/clipboard/capture\\.sh"]
+    command: ["bash", "-c",
+      "umask 077\n" +
+      "file=$1; dir=$2; sweep=$3\n" +
+      "mkdir -p -- \"$(dirname -- \"$file\")\" || true\n" +
+      "if [[ -L $file ]]; then rm -f -- \"$file\"; fi\n" +
+      "had_history=0\n" +
+      "if [[ -f $file ]]; then chmod 600 -- \"$file\"; had_history=1; elif [[ ! -e $file ]]; then printf '[]\\n' >\"$file\"; fi\n" +
+      "pkill -f 'wl-paste .*--watch .*/shell/plugins/clipboard/capture\\.sh' || true\n" +
+      "if (( had_history )) && [[ -d $dir ]]; then \"$sweep\" \"$file\" \"$dir\" || true; fi\n",
+      "omarchy-clipboard-init", root.historyPath, root.imageDir, root.sweepScript]
     onExited: {
+      root.historyReady = true
       currentProc.running = true
       textWatchProc.running = true
       imageWatchProc.running = true
@@ -282,7 +434,10 @@ Item {
   Process {
     id: textWatchProc
     command: ["setpriv", "--pdeathsig", "TERM", "wl-paste", "--type", "text", "--watch", root.captureScript, "text"]
-    onExited: watchRestartTimer.restart()
+    onExited: {
+      root.textWatcherEmpty = false
+      watchRestartTimer.restart()
+    }
     stdout: SplitParser {
       onRead: function(data) { root.addClipboardJson(data) }
     }
@@ -291,10 +446,29 @@ Item {
   Process {
     id: imageWatchProc
     command: ["setpriv", "--pdeathsig", "TERM", "wl-paste", "--type", "image/png", "--watch", root.captureScript, "image/png"]
-    onExited: watchRestartTimer.restart()
+    onExited: {
+      root.imageWatcherEmpty = false
+      watchRestartTimer.restart()
+    }
     stdout: SplitParser {
       onRead: function(data) { root.addClipboardJson(data) }
     }
+  }
+
+  // Re-offers the dropped selection via persist.sh after the source app exits,
+  // only when the live Wayland clipboard is still empty. A restore that was
+  // skipped or failed has no echo to wait for.
+  Process {
+    id: persistProc
+    property string payload: ""
+    onStarted: {
+      if (stdinEnabled) {
+        write(payload)
+        payload = ""
+        stdinEnabled = false
+      }
+    }
+    onExited: function(exitCode) { if (exitCode !== 0) root.expectingPersistedKey = "" }
   }
 
   // A watcher that dies takes clipboard history with it, silently: copying still

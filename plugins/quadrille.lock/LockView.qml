@@ -17,7 +17,7 @@ import "Q"
 // The password is never drawn as the characters: a 5 x 5 block a character, in
 // ink. The card's hairline is the accent while typing and the alarm after a
 // wrong password. There is no blurred wallpaper (a blur is the opposite of a
-// pixel), no animation, and the typing still goes to a real TextInput, so input
+// pixel), no animation (stock's shake on a wrong password stays out), and the typing still goes to a real TextInput, so input
 // methods and the keys the stock view handles (Escape and Ctrl+U clear) work.
 Item {
   id: root
@@ -25,9 +25,16 @@ Item {
   // the pixel grid of the window this is in (a lock surface is a window of its own)
   readonly property var g: Px.of(root)
 
+  // The stock view's properties. The service assigns every one of them, so a
+  // view that lacks one fails to load; this one draws no wallpaper and ignores
+  // the first four.
   property string backgroundPath: ""
+  property string videoPosterPath: ""
   property int backgroundVersion: 0
+  property string backgroundVersionPrefix: "v"
+  property size wallpaperDecodeSize: Qt.size(0, 0)
   property bool fingerprintConfigured: false
+  property bool fingerprintUnavailable: false
   property bool authenticatingPassword: false
   property string failureMessage: ""
   property int failedAttempts: 0
@@ -222,20 +229,21 @@ Item {
         }
       }
 
-      // a reader is enrolled: say so, dropped when it does not fit
+      // a reader is enrolled: say so, dropped when it does not fit; one the shell
+      // cannot reach says so in the alarm colour instead of inviting touches
       Sprite {
         visible: root.fingerprintConfigured
         rows: Pictograms.fingerprint
-        color: Role.faint
+        color: root.fingerprintUnavailable ? Role.alarm : Role.faint
         y: root.g.px(12 + 3 + 1 + 3 + 14 + 3) + root.g.onCaps(7)
       }
       PixelText {
         visible: root.fingerprintConfigured
         x: root.g.px(10)
         y: root.g.px(12 + 3 + 1 + 3 + 14 + 3)
-        text: "OR TOUCH THE SENSOR"
+        text: root.fingerprintUnavailable ? "READER UNAVAILABLE" : "OR TOUCH THE SENSOR"
         room: card.inner.width - root.g.px(10)
-        ink: Role.faint
+        ink: root.fingerprintUnavailable ? Role.alarm : Role.faint
       }
     }
   }

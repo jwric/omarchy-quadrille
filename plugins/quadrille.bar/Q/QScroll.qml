@@ -1,4 +1,5 @@
 import QtQuick
+import qs.Commons
 import "."
 
 // A viewport on content taller than it: the content moves in whole virtual
@@ -78,6 +79,13 @@ Item {
     acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
     enabled: root.scrollable
     onWheel: function(event) {
+      // A touchpad reports pixels, already scaled by Hyprland's scroll_factor but
+      // without the boost a terminal gets, so the shell scales them again
+      // (Style.touchpadScrollFactor, as Ui.WheelScroll does). A wheel notch is a step.
+      if (event.pixelDelta.y !== 0) {
+        root.scrollBy(-event.pixelDelta.y * (Style.touchpadScrollFactor || 3))
+        return
+      }
       var notches = event.angleDelta.y / 120
       if (notches === 0) return
       root.scrollBy(-Math.sign(notches) * Math.max(1, Math.round(Math.abs(notches))) * root.wheelStep * root.g.unit)

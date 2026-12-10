@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import qs.Ui
 import "../Q"
 import "../Q/Glyphs.js" as Glyphs
 
@@ -125,6 +126,12 @@ Item {
     clip: true
     boundsBehavior: Flickable.StopAtBounds
     interactive: contentHeight > height
+
+    // The wheel moves three rows a notch, as the stock menu's does since 4.6.
+    WheelScroll {
+      flickable: flick
+      stepHeight: root.g.px(root.rowH)
+    }
 
     Column {
       id: column

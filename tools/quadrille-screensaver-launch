@@ -7,8 +7,11 @@
 #   quadrille-screensaver-launch [force]
 #
 # It runs detached, its output in the journal (journalctl -t quadrille-screensaver),
-# under Omarchy's own name for a screensaver, org.omarchy.screensaver: the idle
-# service follows its surfaces by it, and omarchy-system-lock stops it by it.
+# under Omarchy's own name for a screensaver, org.omarchy.screensaver, which is how
+# omarchy-debug-idle finds its surfaces. Omarchy 4.6's omarchy-system-lock stops the
+# stock screensaver by its binary path (/usr/lib/omarchy-screensaver), which this
+# one is not: quadrille.idle stops it along with the lock it asks for, and a lock
+# made any other way leaves it behind the lock screen until a key ends it.
 set -u
 
 if omarchy-toggle-enabled screensaver-off && [[ ${1:-} != force ]]; then

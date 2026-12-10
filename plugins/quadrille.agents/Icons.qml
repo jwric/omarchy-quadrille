@@ -35,6 +35,16 @@ QtObject {
     ".#.#.#.",
     "#..#..#"
   ]
+  // Local models: a chip, pins off its four sides and a core in the middle.
+  readonly property var local: [
+    ".#.#.#.",
+    "#######",
+    "##...##",
+    "#.###.#",
+    "##...##",
+    "#######",
+    ".#.#.#."
+  ]
 
   // ---- 15 x 15, for the hero (two lines tall): the same marks drawn at that
   // size, not the small ones scaled. '#' ink, '2' muted (Sprite level 1, dim muted).
@@ -91,6 +101,24 @@ QtObject {
     "..#....#....#..",
     ".#.....#.....#.",
     ".......#......."
+  ]
+  // Local models: the chip, its body muted inside an ink outline.
+  readonly property var local15: [
+    "....#..#..#....",
+    "....#..#..#....",
+    "..###########..",
+    "..#222222222#..",
+    "###222222222###",
+    "..#22#####22#..",
+    "..#22#...#22#..",
+    "###22#...#22###",
+    "..#22#...#22#..",
+    "..#22#####22#..",
+    "###222222222###",
+    "..#222222222#..",
+    "..###########..",
+    "....#..#..#....",
+    "....#..#..#...."
   ]
   // An agent without a mark: the bar's robot, its face muted.
   readonly property var robot15: [

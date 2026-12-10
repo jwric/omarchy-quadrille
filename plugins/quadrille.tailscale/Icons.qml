@@ -205,4 +205,15 @@ QtObject {
     "..#...#",
     "..#####"
   ]
+
+  // Rename: a pen, its tip down at the left.
+  readonly property var pen: [
+    ".....##",
+    "....###",
+    "...###.",
+    "..###..",
+    ".###...",
+    ".##....",
+    "#......"
+  ]
 }
